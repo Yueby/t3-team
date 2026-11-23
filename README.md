@@ -53,9 +53,13 @@ Prerequisite: Node.js `>= 22.19.0` (required by `deepseek-acp`).
      - `--configure-t3` — back up and update `~/.t3/userdata/settings.json`.
      - `--check` — read-only doctor.
      - `--skip-install` — only refresh hardlinks.
-3. Configure providers in **T3 Code**:
+3. Configure providers & DSH env vars in **T3 Code**:
    - Sign in / enable **Claude**, **Codex**, **Antigravity**, and **DeepSeek Harness**.
    - If you didn't pass `-ConfigureT3` / `--configure-t3`, set T3 Code's **DeepSeek Harness** `commandPath` / `commandArgs` to the values printed by the installer.
+   - Configure DeepSeek credentials & endpoint (never commit secrets to this repo):
+     - Run `deepseek-acp --setup` (writes `DEEPSEEK_API_KEY` to `~/.dsh/.credentials.yaml`; note DSH 0.2 gives `.credentials.yaml` priority over `DEEPSEEK_API_KEY` env var), **or** set `DEEPSEEK_API_KEY` in T3 Code -> DeepSeek Harness -> Environment.
+     - If using a custom endpoint/relay, set `DEEPSEEK_BASE_URL` in T3 Code -> DeepSeek Harness -> Environment.
+     - Optional env vars: `DSH_HOME`, `DSH_AGENTS_HOME`, `DEEPSEEK_ACP_BIN`, `DEEPSEEK_DISABLE_MCP`.
 4. *(Optional)* Per-machine search MCP overrides: create git-ignored `~/.agents/t3-team/deepseek-mcp-servers.local.json` to add private/API-key MCPs or disable a base entry (`[{ "name": "exa", "disabled": true }]`). You can also set `DEEPSEEK_DISABLE_MCP=exa,deepwiki`.
 4. *(Optional)* Configure any local project MCPs (e.g., `cocos-mcp-gateway`) per provider:
    - Claude Code: `~/.claude.json` (`mcpServers`)

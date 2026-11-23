@@ -157,14 +157,45 @@ function handleConfigureT3({ checkOnly }) {
     currentArgs.some((a) => typeof a === 'string' && a.endsWith('deepseek-acp-mcp-proxy.mjs'))
 
   if (checkOnly) {
+    let status = 0
     if (isConfigured) {
       console.log(`OK      T3 Code settings points DeepSeek Harness to proxy (${settingsPath})`)
-      return 0
+    } else {
+      console.error(
+        `WARN    T3 Code settings does not point acpRegistry_deepseek_harness to deepseek-acp-mcp-proxy.mjs (${settingsPath})`,
+      )
+      status = 2
     }
-    console.error(
-      `WARN    T3 Code settings does not point acpRegistry_deepseek_harness to deepseek-acp-mcp-proxy.mjs (${settingsPath})`,
-    )
-    return 2
+
+    // Check DSH credentials & T3 provider environment variable names (never log secret values)
+    const dshHome = process.env.DSH_HOME || join(homedir(), '.dsh')
+    const credPath = join(dshHome, '.credentials.yaml')
+    const hasCredKey =
+      existsSync(credPath) && /^\s*DEEPSEEK_API_KEY\s*:/m.test(readFileSync(credPath, 'utf8'))
+    const envEntries = Array.isArray(inst?.environment) ? inst.environment : []
+    const envNames = envEntries.map((e) => e?.name).filter(Boolean)
+    const hasT3Key = envNames.includes('DEEPSEEK_API_KEY')
+    const hasProcessKey = Boolean(process.env.DEEPSEEK_API_KEY)
+
+    if (envNames.length > 0) {
+      console.log(`OK      T3 DeepSeek Harness env vars: ${envNames.join(', ')}`)
+    }
+    if (hasCredKey) {
+      console.log(`OK      DSH credentials has DEEPSEEK_API_KEY (${credPath})`)
+      if (hasT3Key) {
+        console.log(
+          `NOTE    Both ${credPath} and T3 env define DEEPSEEK_API_KEY (DSH 0.2 prefers .credentials.yaml)`,
+        )
+      }
+    } else if (hasT3Key || hasProcessKey) {
+      console.log('OK      DEEPSEEK_API_KEY provided via environment')
+    } else {
+      console.error(
+        `WARN    No DEEPSEEK_API_KEY found in ${credPath} or T3 settings environment — run 'deepseek-acp --setup' or set DEEPSEEK_API_KEY / DEEPSEEK_BASE_URL in T3 Code UI`,
+      )
+      status = status || 2
+    }
+    return status
   }
 
   if (existsSync(settingsPath)) {

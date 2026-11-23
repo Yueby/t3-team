@@ -53,10 +53,26 @@ Inspect T3 Code's settings file (`%USERPROFILE%\.t3\userdata\settings.json` on W
 ```
 
 - On Windows, use native backslashes escaped in JSON (e.g. `C:\\nvm4w\\nodejs\\node.exe` and `C:\\Users\\<User>\\.agents\\t3-team\\deepseek-acp-mcp-proxy.mjs`).
-- Ask the user to configure their `DEEPSEEK_API_KEY` (and optional `DEEPSEEK_BASE_URL` if using a custom relay/proxy) directly in T3 Code's DeepSeek Harness provider settings UI — **never** commit keys into `~/.agents/t3-team/`.
 - Optional: hide deprecated `deepseek-v4-pro` under `providerModelPreferences.acpRegistry_deepseek_harness.hiddenModels` so `deepseek-flash` stays the clean default.
 
-### 2.2 Verify / Customize DSH Search MCPs (`deepseek-mcp-servers.json`)
+### 2.2 Configure DSH / DeepSeek ACP Environment Variables & Credentials
+
+`deepseek-acp` runs inside T3 Code (a GUI app that does not inherit shell `.zshrc`/profile exports), so configure credentials and endpoints via one of these sanctioned paths (**never** commit keys into `~/.agents/t3-team/`):
+
+- **`DEEPSEEK_API_KEY`** (required, choose one):
+  - **Recommended**: Run `deepseek-acp --setup` in terminal (saves `DEEPSEEK_API_KEY` into `~/.dsh/.credentials.yaml` with `0600` permissions, independent of GUI env inheritance).
+  - **Alternative**: Set `DEEPSEEK_API_KEY` inside T3 Code -> **DeepSeek Harness** -> **Environment** (marked sensitive).
+  - **DSH 0.2 precedence caveat**: `~/.dsh/.credentials.yaml` **overrides** the `DEEPSEEK_API_KEY` env var passed from T3 Code. If you ever rotate keys after running `--setup`, re-run `deepseek-acp --setup` (or remove `DEEPSEEK_API_KEY` from `~/.dsh/.credentials.yaml`).
+- **`DEEPSEEK_BASE_URL`** (required only if using a custom DeepSeek API endpoint / relay):
+  - Set `DEEPSEEK_BASE_URL` in T3 Code -> **DeepSeek Harness** -> **Environment** (ask the user for their endpoint if they use a custom relay; leave unset for official DeepSeek API).
+- **Optional DSH / Proxy environment variables** (set in T3 Code -> DeepSeek Harness -> Environment only when needed):
+  - `DSH_HOME`: override default `~/.dsh` directory.
+  - `DSH_AGENTS_HOME`: override default `~/.agents` directory (where DSH reads `AGENTS.md` and `skills/`).
+  - `DEEPSEEK_ACP_BIN`: override auto-discovered `deepseek-acp/lib/bin.js` path for `deepseek-acp-mcp-proxy.mjs`.
+  - `DEEPSEEK_DISABLE_MCP`: comma-separated MCP names to temporarily disable (e.g. `exa,deepwiki`).
+  - `DEEPSEEK_ACP_LSP_SERVERS`: custom LSP servers JSON (replaces default `typescript-language-server` / `pyright` / `gopls` / `rust-analyzer`).
+
+### 2.3 Verify / Customize DSH Search MCPs (`deepseek-mcp-servers.json`)
 
 Default read-only search MCPs mounted on `@explorer`:
 - `context7` (`https://mcp.context7.com/mcp`) — up-to-date library/framework docs
@@ -71,7 +87,7 @@ Default read-only search MCPs mounted on `@explorer`:
   - **Stdio** (omit `type`): `{ "name": "...", "command": "node", "args": ["..."], "env": [{ "name": "...", "value": "..." }] }`
 - **Keep `@explorer` strictly read-only**: do **not** add mutating local MCPs into `deepseek-mcp-servers.json` (DeepSeek's `sandbox: "read-only"` does not block external MCP write tools).
 
-### 2.3 Optional: Standalone `dsh` / `dsh-tui` Provider Setup
+### 2.4 Optional: Standalone `dsh` / `dsh-tui` Provider Setup
 
 Only if the user also uses standalone `dsh` / `dsh-tui` outside T3 Code:
 - Ask whether they use official DeepSeek credentials or a custom OpenAI-compatible relay (`~/.dsh/profiles/<profile>/cordis.patch.yml`).
@@ -110,5 +126,6 @@ Report back to the user with:
 - [ ] Node.js version & all 5 CLIs (`claude`, `codex`, `agy`, `dsh`, `deepseek-acp`) status
 - [ ] All 8 hardlinks verified intact
 - [ ] T3 Code `acpRegistry_deepseek_harness` pointing to `deepseek-acp-mcp-proxy.mjs`
+- [ ] DSH credentials & env vars verified (`DEEPSEEK_API_KEY` via `deepseek-acp --setup` or T3 env, plus `DEEPSEEK_BASE_URL` if using a custom endpoint)
 - [ ] Search MCPs (`context7`, `deepwiki`, `gh_grep`, `exa`) verified reachable / customized
 - [ ] Any remaining interactive steps (e.g., T3 Code restart, provider sign-in, API keys)
