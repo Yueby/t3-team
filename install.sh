@@ -82,7 +82,7 @@ echo "=== Step 2: Syncing t3-team rules & skills ==="
 if [ "$SCRIPT_DIR" != "$TARGET_ROOT" ]; then
   echo "Installing package into $TARGET_ROOT ..."
   mkdir -p "$TARGET_ROOT"
-  for item in GLOBAL_RULES.md SKILL.md README.md deepseek-acp-mcp-proxy.mjs deepseek-mcp-servers.json install.ps1 install.sh roles; do
+  for item in GLOBAL_RULES.md SKILL.md README.md SETUP_WITH_AI.md deepseek-acp-mcp-proxy.mjs deepseek-mcp-servers.json install.ps1 install.sh roles; do
     if [ -e "$SCRIPT_DIR/$item" ]; then
       rm -rf "$TARGET_ROOT/$item"
       cp -R "$SCRIPT_DIR/$item" "$TARGET_ROOT/$item"

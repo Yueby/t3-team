@@ -1,0 +1,116 @@
+# AI-Guided Setup Runbook (`t3-team`)
+
+> **For AI assistants**: The user asked you to set up this machine's T3 Code multi-agent orchestration environment using `~/.agents/t3-team`. Follow the phases below in order, verify each step, and only ask the user when interactive login, credentials, or a machine-specific preference is required. Never write secrets/tokens into git-tracked files.
+
+---
+
+## Phase 1: Install Required CLIs & Hardlinks
+
+1. Check whether this repo is already at `~/.agents/t3-team`.
+2. Run the bundled installer (it checks Node.js `>= 22.19.0`, installs any missing CLIs: `claude`, `@openai/codex`, `agy`, `@deepseek-ai/dsh`, `deepseek-acp`, copies files to `~/.agents/t3-team`, and safely creates all 8 hardlinks while backing up differing files):
+   - **Windows (PowerShell)**:
+     ```powershell
+     powershell -ExecutionPolicy Bypass -File "$HOME\.agents\t3-team\install.ps1"
+     ```
+   - **macOS / Linux**:
+     ```bash
+     chmod +x "$HOME/.agents/t3-team/install.sh" && "$HOME/.agents/t3-team/install.sh"
+     ```
+3. If `node` is missing or `< 22.19.0`, help the user upgrade Node.js first (`deepseek-acp` requires `>= 22.19.0`) and re-run the installer.
+4. Confirm `deepseek-acp-mcp-proxy.mjs` can resolve `deepseek-acp/lib/bin.js`:
+   ```bash
+   node --check ~/.agents/t3-team/deepseek-acp-mcp-proxy.mjs
+   ```
+   If `deepseek-acp` is installed in a non-standard global path, note that `DEEPSEEK_ACP_BIN` env var overrides auto-discovery.
+
+---
+
+## Phase 2: Configure DeepSeek Harness ACP & External Search MCPs in T3 Code
+
+`deepseek-acp` does **not** include built-in web/doc search tools. This pack solves that with `deepseek-acp-mcp-proxy.mjs`, which:
+- Injects every server in `~/.agents/t3-team/deepseek-mcp-servers.json` into ACP `session/new`, `session/load`, `session/resume`, and `session/fork` calls.
+- Normalizes DeepSeek's `reasoning` option category to `thought_level` so T3 Code displays reasoning effort controls properly.
+
+### 2.1 Configure T3 Code `settings.json`
+
+Inspect T3 Code's settings file (`%USERPROFILE%\.t3\userdata\settings.json` on Windows, `~/.t3/userdata/settings.json` on macOS/Linux). Ensure `providerInstances.acpRegistry_deepseek_harness` points at the proxy script (preserve all existing unrelated settings and redacted secrets!):
+
+```json
+{
+  "providerInstances": {
+    "acpRegistry_deepseek_harness": {
+      "driver": "acpRegistry",
+      "displayName": "DeepSeek Harness",
+      "enabled": true,
+      "config": {
+        "commandPath": "<ABSOLUTE_PATH_TO_NODE>",
+        "commandArgs": [
+          "<ABSOLUTE_HOME>/.agents/t3-team/deepseek-acp-mcp-proxy.mjs"
+        ],
+        "source": "local"
+      }
+    }
+  }
+}
+```
+
+- On Windows, use native backslashes escaped in JSON (e.g. `C:\\nvm4w\\nodejs\\node.exe` and `C:\\Users\\<User>\\.agents\\t3-team\\deepseek-acp-mcp-proxy.mjs`).
+- Ask the user to configure their `DEEPSEEK_API_KEY` (and optional `DEEPSEEK_BASE_URL` if using a custom relay/proxy) directly in T3 Code's DeepSeek Harness provider settings UI — **never** commit keys into `~/.agents/t3-team/`.
+- Optional: hide deprecated `deepseek-v4-pro` under `providerModelPreferences.acpRegistry_deepseek_harness.hiddenModels` so `deepseek-flash` stays the clean default.
+
+### 2.2 Verify / Customize DSH Search MCPs (`deepseek-mcp-servers.json`)
+
+Default read-only search MCPs mounted on `@explorer`:
+- `context7` (`https://mcp.context7.com/mcp`) — up-to-date library/framework docs
+- `deepwiki` (`https://mcp.deepwiki.com/mcp`) — GitHub repository architecture & wiki docs
+- `gh_grep` (`https://mcp.grep.app`) — literal code search across public GitHub repos
+- `exa` (`https://mcp.exa.ai/mcp`) — general web search & URL fetch
+
+**Critical `deepseek-acp` behavior**: `deepseek-acp` sets `failOnStartupError: true` on every mounted MCP server. If **any single endpoint** in `deepseek-mcp-servers.json` is unreachable or blocked on this machine's network, `@explorer` sessions will fail at `session/new`.
+- Check reachability of the 4 URLs on this machine (respecting the user's system proxy if any).
+- If any endpoint is unreachable or the user prefers different search providers (e.g., Tavily, Brave, SearXNG, or custom MCP), update `~/.agents/t3-team/deepseek-mcp-servers.json` accordingly. Supported `deepseek-acp` entry schemas:
+  - **Streamable HTTP**: `{ "type": "http", "name": "...", "url": "https://...", "headers": [{ "name": "...", "value": "..." }] }`
+  - **Stdio** (omit `type`): `{ "name": "...", "command": "node", "args": ["..."], "env": [{ "name": "...", "value": "..." }] }`
+- **Keep `@explorer` strictly read-only**: do **not** add mutating local MCPs into `deepseek-mcp-servers.json` (DeepSeek's `sandbox: "read-only"` does not block external MCP write tools).
+
+### 2.3 Optional: Standalone `dsh` / `dsh-tui` Provider Setup
+
+Only if the user also uses standalone `dsh` / `dsh-tui` outside T3 Code:
+- Ask whether they use official DeepSeek credentials or a custom OpenAI-compatible relay (`~/.dsh/profiles/<profile>/cordis.patch.yml`).
+- If using a custom relay, keep API keys in environment variables (`apiKeyEnv`) rather than plaintext YAML, and disable `web-search-deepseek` / `llm-deepseek` if official DeepSeek account auth is unused.
+
+---
+
+## Phase 3: Provider Logins & Live Verification in T3 Code
+
+1. Ask the user to sign in and enable all 4 providers in T3 Code (restart T3 Code after editing `settings.json`):
+   - **Claude** (`claudeAgent`)
+   - **Codex** (`codex`)
+   - **Antigravity** (`antigravity`)
+   - **DeepSeek Harness** (`acpRegistry_deepseek_harness`)
+2. Inside a T3 Code thread, run `orchestrator_capabilities` and verify:
+   - All 4 `providerInstanceId` values match `~/.agents/t3-team/SKILL.md`.
+   - Target models (`deepseek-flash`, `gpt-6.2-sol`, `gemini-4-neon`, `claude-opus-5-5`) and `target.options` are accepted on this machine. If model IDs differ on the new machine, update `~/.agents/t3-team/SKILL.md` (hardlinks propagate automatically).
+3. Run a minimal read-only smoke test on `@explorer` (e.g., ask it to confirm which external search MCP tools are mounted) to verify `deepseek-acp-mcp-proxy.mjs` + `deepseek-mcp-servers.json` start cleanly with zero errors.
+
+---
+
+## Phase 4: Optional Local MCP Alignment Across Providers
+
+If the user has local MCP servers (e.g., project tooling, database, editor bridges) that should be shared across write-capable providers:
+- **Claude Code**: `~/.claude.json` (`mcpServers`)
+- **Codex**: `~/.codex/config.toml` (`[mcp_servers.<name>]`), verify with `codex mcp list`
+- **Antigravity**: `~/.gemini/config/mcp_config.json` (`mcpServers`).
+  - **Windows T3 Code caveat**: T3 Code creates an isolated `~/.t3/userdata/providers/antigravity/<id>/config/mcp_config.json` that is **not** automatically linked to `~/.gemini/config/mcp_config.json`. Run `powershell -ExecutionPolicy Bypass -File "$HOME\.agents\t3-team\install.ps1" -LinkAntigravityMcp` (outside Antigravity's sandboxed session if blocked) so T3 Code's Antigravity threads share the same MCP config.
+  - **Antigravity skill caveat**: Antigravity ignores directory Junctions in `~/.gemini/config/skills/`; always install extra skills as real directories (not Junctions).
+
+---
+
+## Completion Checklist
+
+Report back to the user with:
+- [ ] Node.js version & all 5 CLIs (`claude`, `codex`, `agy`, `dsh`, `deepseek-acp`) status
+- [ ] All 8 hardlinks verified intact
+- [ ] T3 Code `acpRegistry_deepseek_harness` pointing to `deepseek-acp-mcp-proxy.mjs`
+- [ ] Search MCPs (`context7`, `deepwiki`, `gh_grep`, `exa`) verified reachable / customized
+- [ ] Any remaining interactive steps (e.g., T3 Code restart, provider sign-in, API keys)

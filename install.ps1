@@ -114,6 +114,7 @@ if ($scriptDir.TrimEnd('\') -ine $targetRoot.TrimEnd('\')) {
     "GLOBAL_RULES.md",
     "SKILL.md",
     "README.md",
+    "SETUP_WITH_AI.md",
     "deepseek-acp-mcp-proxy.mjs",
     "deepseek-mcp-servers.json",
     "install.ps1",

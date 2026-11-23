@@ -7,8 +7,17 @@ Portable T3 Code multi-agent orchestration pack across 4 providers (`DeepSeek Ha
 - `GLOBAL_RULES.md` — Thin universal rules + T3 Code orchestration trigger (hardlinked to all 4 providers).
 - `SKILL.md` — Authoritative role roster (`providerInstanceId`, `model`, `target.options`, `isolation`), routing rules, brief template, and review loop policy.
 - `roles/` — Role prompt files (`explorer.md`, `fixer.md`, `designer.md`, `oracle.md`).
-- `deepseek-acp-mcp-proxy.mjs` & `deepseek-mcp-servers.json` — ACP stdio proxy injecting external research MCPs (`context7`, `deepwiki`, `gh_grep`, `exa`) into DeepSeek Harness (`@explorer`).
-- `install.ps1` / `install.sh` — One-command installer for Windows and macOS/Linux.
+- `deepseek-acp-mcp-proxy.mjs` & `deepseek-mcp-servers.json` — ACP stdio proxy injecting external search/doc MCPs (`context7`, `deepwiki`, `gh_grep`, `exa`) into DeepSeek Harness (`@explorer`) and fixing `reasoning` option categorization for T3 Code.
+- `install.ps1` / `install.sh` — One-command installer for Windows and macOS/Linux (checks & installs missing CLIs + `deepseek-acp`, then creates all 8 hardlinks).
+- `SETUP_WITH_AI.md` — Step-by-step runbook you can hand to any AI assistant on a new machine to finish environment setup, T3 Code `settings.json`, DSH search MCP tuning, and smoke tests.
+
+## Quick Setup via AI (Recommended on a New Machine)
+
+Clone this repo (or copy the folder) to the new machine, then paste this prompt into your AI assistant (Claude / Codex / Antigravity / T3 Code):
+
+```text
+请阅读 ~/.agents/t3-team/SETUP_WITH_AI.md，按里面的步骤帮我检查并补全本机的 T3 Code 多 Agent 环境（缺失 CLI、deepseek-acp、T3 Code 的 DeepSeek Harness 代理与搜索 MCP 配置、硬链接校验和冒烟测试）。
+```
 
 ## Roles
 
