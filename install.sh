@@ -2,9 +2,13 @@
 set -euo pipefail
 
 SKIP_INSTALL=0
+CHECK_ONLY=0
+CONFIGURE_T3=0
 for arg in "$@"; do
   case "$arg" in
     --skip-install) SKIP_INSTALL=1 ;;
+    --check) CHECK_ONLY=1 ;;
+    --configure-t3) CONFIGURE_T3=1 ;;
     *) echo "Unknown option: $arg" >&2; exit 1 ;;
   esac
 done
@@ -14,6 +18,20 @@ TARGET_ROOT="$HOME/.agents/t3-team"
 TIMESTAMP="$(date +%Y%m%d-%H%M%S)"
 export PATH="$HOME/.local/bin:$PATH"
 INSTALL_FAILURES=()
+
+RULE_LINKS=(
+  "$HOME/.claude/CLAUDE.md"
+  "$HOME/.codex/AGENTS.md"
+  "$HOME/.agents/AGENTS.md"
+  "$HOME/.gemini/GEMINI.md"
+)
+
+SKILL_LINKS=(
+  "$HOME/.claude/skills/t3-team/SKILL.md"
+  "$HOME/.codex/skills/t3-team/SKILL.md"
+  "$HOME/.agents/skills/t3-team/SKILL.md"
+  "$HOME/.gemini/config/skills/t3-team/SKILL.md"
+)
 
 find_tool() {
   local cmd="$1"
@@ -30,6 +48,84 @@ find_tool() {
   done
   return 1
 }
+
+check_hardlink() {
+  local link_path="$1"
+  local target_path="$2"
+  if [ ! -e "$link_path" ]; then
+    echo "FAIL    missing $link_path"
+    return 1
+  fi
+  if [ "$link_path" -ef "$target_path" ]; then
+    echo "OK      hardlink $link_path"
+    return 0
+  fi
+  echo "FAIL    not linked or stale $link_path"
+  return 1
+}
+
+if [ "$CHECK_ONLY" -eq 1 ]; then
+  CHECK_FAIL=0
+  echo "=== Doctor: Node.js & CLIs ==="
+  if command -v node >/dev/null 2>&1; then
+    echo "OK      node $(node -v) ($(command -v node))"
+  else
+    echo "FAIL    node missing"
+    CHECK_FAIL=$((CHECK_FAIL + 1))
+  fi
+
+  for spec in \
+    "Claude Code (claude)|claude|$HOME/.local/bin/claude" \
+    "Codex (@openai/codex)|codex|" \
+    "Antigravity CLI (agy)|agy|$HOME/.local/bin/agy" \
+    "DeepSeek Harness (@deepseek-ai/dsh)|dsh|" \
+    "DeepSeek ACP (deepseek-acp)|deepseek-acp|"; do
+    IFS='|' read -r label cmd fallback <<< "$spec"
+    if found="$(find_tool "$cmd" ${fallback:+"$fallback"})"; then
+      echo "OK      $label ($found)"
+    else
+      echo "FAIL    missing $label"
+      CHECK_FAIL=$((CHECK_FAIL + 1))
+    fi
+  done
+
+  echo ""
+  echo "=== Doctor: Hardlinks ==="
+  for p in "${RULE_LINKS[@]}"; do
+    check_hardlink "$p" "$TARGET_ROOT/GLOBAL_RULES.md" || CHECK_FAIL=$((CHECK_FAIL + 1))
+  done
+  for p in "${SKILL_LINKS[@]}"; do
+    check_hardlink "$p" "$TARGET_ROOT/SKILL.md" || CHECK_FAIL=$((CHECK_FAIL + 1))
+  done
+
+  if [ -d "$TARGET_ROOT/.git" ]; then
+    if [ -x "$TARGET_ROOT/.git/hooks/post-merge" ]; then
+      echo "OK      git post-merge hook ($TARGET_ROOT/.git/hooks/post-merge)"
+    else
+      echo "WARN    git post-merge hook missing"
+    fi
+  fi
+
+  echo ""
+  echo "=== Doctor: deepseek-acp patch, T3 settings & search MCPs ==="
+  if command -v node >/dev/null 2>&1 && [ -f "$TARGET_ROOT/patch-deepseek-acp.mjs" ]; then
+    node "$TARGET_ROOT/patch-deepseek-acp.mjs" --check || CHECK_FAIL=$((CHECK_FAIL + 1))
+    node "$TARGET_ROOT/patch-deepseek-acp.mjs" --check-t3 || CHECK_FAIL=$((CHECK_FAIL + 1))
+    node "$TARGET_ROOT/patch-deepseek-acp.mjs" --check-mcp || CHECK_FAIL=$((CHECK_FAIL + 1))
+  else
+    echo "FAIL    cannot run $TARGET_ROOT/patch-deepseek-acp.mjs"
+    CHECK_FAIL=$((CHECK_FAIL + 1))
+  fi
+
+  echo ""
+  if [ "$CHECK_FAIL" -eq 0 ]; then
+    echo "=== All checks passed ==="
+    exit 0
+  else
+    echo "=== Found $CHECK_FAIL issue(s) ==="
+    exit 1
+  fi
+fi
 
 ensure_tool() {
   local label="$1"
@@ -62,8 +158,7 @@ if [ "$SKIP_INSTALL" -eq 0 ]; then
     echo "ERROR: Node.js (>= 22.19.0) and npm are required first." >&2
     exit 1
   fi
-  NODE_VER="$(node -v | sed 's/^v//')"
-  echo "OK      node v$NODE_VER ($(command -v node))"
+  echo "OK      node $(node -v) ($(command -v node))"
 
   ensure_tool "Claude Code (claude)" "claude" "$HOME/.local/bin/claude" \
     "curl -fsSL https://claude.ai/install.sh | bash"
@@ -82,7 +177,7 @@ echo "=== Step 2: Syncing t3-team rules & skills ==="
 if [ "$SCRIPT_DIR" != "$TARGET_ROOT" ]; then
   echo "Installing package into $TARGET_ROOT ..."
   mkdir -p "$TARGET_ROOT"
-  for item in GLOBAL_RULES.md SKILL.md README.md SETUP_WITH_AI.md deepseek-acp-mcp-proxy.mjs deepseek-mcp-servers.json install.ps1 install.sh roles; do
+  for item in GLOBAL_RULES.md SKILL.md README.md SETUP_WITH_AI.md deepseek-acp-mcp-proxy.mjs deepseek-mcp-servers.json patch-deepseek-acp.mjs install.ps1 install.sh roles; do
     if [ -e "$SCRIPT_DIR/$item" ]; then
       rm -rf "$TARGET_ROOT/$item"
       cp -R "$SCRIPT_DIR/$item" "$TARGET_ROOT/$item"
@@ -110,31 +205,46 @@ safe_hardlink() {
   echo "LINK    $link_path -> $target_path"
 }
 
-for p in \
-  "$HOME/.claude/CLAUDE.md" \
-  "$HOME/.codex/AGENTS.md" \
-  "$HOME/.agents/AGENTS.md" \
-  "$HOME/.gemini/GEMINI.md"; do
+for p in "${RULE_LINKS[@]}"; do
   safe_hardlink "$p" "$TARGET_ROOT/GLOBAL_RULES.md"
 done
-
-for p in \
-  "$HOME/.claude/skills/t3-team/SKILL.md" \
-  "$HOME/.codex/skills/t3-team/SKILL.md" \
-  "$HOME/.agents/skills/t3-team/SKILL.md" \
-  "$HOME/.gemini/config/skills/t3-team/SKILL.md"; do
+for p in "${SKILL_LINKS[@]}"; do
   safe_hardlink "$p" "$TARGET_ROOT/SKILL.md"
 done
+
+if [ -d "$TARGET_ROOT/.git" ]; then
+  mkdir -p "$TARGET_ROOT/.git/hooks"
+  cat > "$TARGET_ROOT/.git/hooks/post-merge" <<'EOF'
+#!/usr/bin/env bash
+# Auto re-sync t3-team hardlinks after git pull
+"$HOME/.agents/t3-team/install.sh" --skip-install
+EOF
+  chmod +x "$TARGET_ROOT/.git/hooks/post-merge"
+  echo "OK      git post-merge hook installed ($TARGET_ROOT/.git/hooks/post-merge)"
+fi
+
+if [ "$SKIP_INSTALL" -eq 0 ] && [ -f "$TARGET_ROOT/patch-deepseek-acp.mjs" ] && command -v node >/dev/null 2>&1; then
+  echo ""
+  echo "=== Step 3: Patching deepseek-acp upstream bug ==="
+  node "$TARGET_ROOT/patch-deepseek-acp.mjs" || INSTALL_FAILURES+=("patch-deepseek-acp")
+fi
+
+if [ "$CONFIGURE_T3" -eq 1 ] && [ -f "$TARGET_ROOT/patch-deepseek-acp.mjs" ] && command -v node >/dev/null 2>&1; then
+  echo ""
+  echo "=== Step 4: Configuring T3 Code settings.json ==="
+  node "$TARGET_ROOT/patch-deepseek-acp.mjs" --configure-t3 || INSTALL_FAILURES+=("configure-t3")
+fi
 
 NODE_PATH="$(command -v node || echo node)"
 echo ""
 echo "=== Done! Next steps in T3 Code ==="
 echo "1. Sign in / enable providers: Claude, Codex, Antigravity, DeepSeek Harness."
-echo "2. In T3 Code -> DeepSeek Harness provider settings:"
+echo "2. In T3 Code -> DeepSeek Harness provider settings (or re-run with --configure-t3):"
 echo "   commandPath : $NODE_PATH"
 echo "   commandArgs : [$TARGET_ROOT/deepseek-acp-mcp-proxy.mjs]"
+echo "3. Run '$TARGET_ROOT/install.sh --check' anytime to diagnose."
 
 if [ "${#INSTALL_FAILURES[@]}" -gt 0 ]; then
-  echo "WARN: Some installers failed: ${INSTALL_FAILURES[*]}" >&2
+  echo "WARN: Some steps failed: ${INSTALL_FAILURES[*]}" >&2
   exit 1
 fi

@@ -1,5 +1,7 @@
 param(
   [switch]$SkipInstall,
+  [switch]$Check,
+  [switch]$ConfigureT3,
   [switch]$LinkAntigravityMcp
 )
 
@@ -8,7 +10,7 @@ $ErrorActionPreference = "Stop"
 $scriptDir = (Resolve-Path -LiteralPath $PSScriptRoot).Path
 $targetRoot = Join-Path $HOME ".agents\t3-team"
 $timestamp = Get-Date -Format "yyyyMMdd-HHmmss"
-$installFailures = [System.Collections.Generic.List[string]]::new()
+$failures = [System.Collections.Generic.List[string]]::new()
 
 function Refresh-SessionPath {
   $machinePath = [Environment]::GetEnvironmentVariable("Path", "Machine")
@@ -34,38 +36,123 @@ function Test-CommandOrPaths {
   return $null
 }
 
-function Ensure-Tool {
+$ruleLinks = @(
+  (Join-Path $HOME ".claude\CLAUDE.md"),
+  (Join-Path $HOME ".codex\AGENTS.md"),
+  (Join-Path $HOME ".agents\AGENTS.md"),
+  (Join-Path $HOME ".gemini\GEMINI.md")
+)
+
+$skillLinks = @(
+  (Join-Path $HOME ".claude\skills\t3-team\SKILL.md"),
+  (Join-Path $HOME ".codex\skills\t3-team\SKILL.md"),
+  (Join-Path $HOME ".agents\skills\t3-team\SKILL.md"),
+  (Join-Path $HOME ".gemini\config\skills\t3-team\SKILL.md")
+)
+
+$tools = @(
+  @{ Label = "Claude Code (claude)"; Cmd = "claude"; Fallbacks = @((Join-Path $HOME ".local\bin\claude.exe")); Installer = { Invoke-Expression (Invoke-RestMethod -Uri "https://claude.ai/install.ps1") } },
+  @{ Label = "Codex (@openai/codex)"; Cmd = "codex"; Fallbacks = @(); Installer = { npm install -g @openai/codex } },
+  @{ Label = "Antigravity CLI (agy)"; Cmd = "agy"; Fallbacks = @((Join-Path $env:LOCALAPPDATA "agy\bin\agy.exe")); Installer = { Invoke-Expression (Invoke-RestMethod -Uri "https://antigravity.google/cli/install.ps1") } },
+  @{ Label = "DeepSeek Harness (@deepseek-ai/dsh)"; Cmd = "dsh"; Fallbacks = @(); Installer = { npm install -g @deepseek-ai/dsh } },
+  @{ Label = "DeepSeek ACP (deepseek-acp)"; Cmd = "deepseek-acp"; Fallbacks = @(); Installer = { npm install -g deepseek-acp } }
+)
+
+function Test-HardLinkMatch {
   param(
-    [Parameter(Mandatory = $true)][string]$Label,
-    [Parameter(Mandatory = $true)][string]$CommandName,
-    [string[]]$FallbackPaths = @(),
-    [Parameter(Mandatory = $true)][scriptblock]$Installer
+    [Parameter(Mandatory = $true)][string]$LinkPath,
+    [Parameter(Mandatory = $true)][string]$TargetPath
   )
-  $found = Test-CommandOrPaths -CommandName $CommandName -FallbackPaths $FallbackPaths
-  if ($found) {
-    Write-Host "OK      $Label ($found)"
-    return
+  if (-not (Test-Path -LiteralPath $LinkPath)) {
+    Write-Host "FAIL    missing $LinkPath"
+    return $false
   }
-  Write-Host "MISSING $Label -> installing..."
-  try {
-    & $Installer
-    if ($LASTEXITCODE -and $LASTEXITCODE -ne 0) {
-      throw "installer exited with code $LASTEXITCODE"
-    }
-    Refresh-SessionPath
-    $after = Test-CommandOrPaths -CommandName $CommandName -FallbackPaths $FallbackPaths
-    if ($after) {
-      Write-Host "INST    $Label ($after)"
+  $existing = Get-Item -LiteralPath $LinkPath -Force
+  $targetHash = (Get-FileHash -LiteralPath $TargetPath -Algorithm SHA256).Hash
+  $existingHash = (Get-FileHash -LiteralPath $LinkPath -Algorithm SHA256).Hash
+  if ($existing.LinkType -eq "HardLink" -and $existingHash -eq $targetHash) {
+    Write-Host "OK      hardlink $LinkPath"
+    return $true
+  }
+  Write-Host "FAIL    not linked or stale ($($existing.LinkType)) $LinkPath"
+  return $false
+}
+
+# --- Read-only health check mode (-Check) ---
+if ($Check) {
+  $checkFail = 0
+  Write-Host "=== Doctor: Node.js & CLIs ==="
+  $nodeCmd = Get-Command node -ErrorAction SilentlyContinue
+  if (-not $nodeCmd) {
+    Write-Host "FAIL    node missing"
+    $checkFail++
+  } else {
+    $nodeVerRaw = (& node -v).Trim().TrimStart('v')
+    Write-Host "OK      node v$nodeVerRaw ($($nodeCmd.Source))"
+    try {
+      if ([version]$nodeVerRaw -lt [version]"22.19.0") {
+        Write-Host "WARN    node < 22.19.0 (deepseek-acp requires >= 22.19.0)"
+        $checkFail++
+      }
+    } catch {}
+  }
+
+  foreach ($t in $tools) {
+    $found = Test-CommandOrPaths -CommandName $t.Cmd -FallbackPaths $t.Fallbacks
+    if ($found) {
+      Write-Host "OK      $($t.Label) ($found)"
     } else {
-      Write-Warning "$Label installer finished, but '$CommandName' is not yet visible on PATH (open a new shell to verify)."
+      Write-Host "FAIL    missing $($t.Label)"
+      $checkFail++
     }
-  } catch {
-    Write-Warning "FAILED  $Label : $($_.Exception.Message)"
-    $installFailures.Add($Label) | Out-Null
+  }
+
+  Write-Host ""
+  Write-Host "=== Doctor: Hardlinks ==="
+  $globalRulesSrc = Join-Path $targetRoot "GLOBAL_RULES.md"
+  $skillSrc = Join-Path $targetRoot "SKILL.md"
+  foreach ($p in $ruleLinks) {
+    if (-not (Test-HardLinkMatch -LinkPath $p -TargetPath $globalRulesSrc)) { $checkFail++ }
+  }
+  foreach ($p in $skillLinks) {
+    if (-not (Test-HardLinkMatch -LinkPath $p -TargetPath $skillSrc)) { $checkFail++ }
+  }
+
+  $hookPath = Join-Path $targetRoot ".git\hooks\post-merge"
+  if (Test-Path -LiteralPath (Join-Path $targetRoot ".git")) {
+    if (Test-Path -LiteralPath $hookPath) {
+      Write-Host "OK      git post-merge hook ($hookPath)"
+    } else {
+      Write-Host "WARN    git post-merge hook missing ($hookPath)"
+    }
+  }
+
+  Write-Host ""
+  Write-Host "=== Doctor: deepseek-acp patch, T3 settings & search MCPs ==="
+  $patchHelper = Join-Path $targetRoot "patch-deepseek-acp.mjs"
+  if ($nodeCmd -and (Test-Path -LiteralPath $patchHelper)) {
+    & node $patchHelper --check
+    if ($LASTEXITCODE -ne 0) { $checkFail++ }
+    & node $patchHelper --check-t3
+    if ($LASTEXITCODE -ne 0) { $checkFail++ }
+    & node $patchHelper --check-mcp
+    if ($LASTEXITCODE -ne 0) { $checkFail++ }
+  } else {
+    Write-Host "FAIL    cannot run $patchHelper"
+    $checkFail++
+  }
+
+  Write-Host ""
+  if ($checkFail -eq 0) {
+    Write-Host "=== All checks passed ==="
+    exit 0
+  } else {
+    Write-Host "=== Found $checkFail issue(s) ==="
+    exit 1
   }
 }
 
-# 0. Check & install required agent CLIs and DeepSeek ACP
+# --- Install / Sync mode ---
 if (-not $SkipInstall) {
   Write-Host "=== Step 1: Checking Node.js & required agents ==="
   $nodeCmd = Get-Command node -ErrorAction SilentlyContinue
@@ -75,8 +162,7 @@ if (-not $SkipInstall) {
   }
   $nodeVerRaw = (& node -v).Trim().TrimStart('v')
   try {
-    $nodeVer = [version]$nodeVerRaw
-    if ($nodeVer -lt [version]"22.19.0") {
+    if ([version]$nodeVerRaw -lt [version]"22.19.0") {
       Write-Warning "Node.js v$nodeVerRaw detected; deepseek-acp requires >= 22.19.0."
     } else {
       Write-Host "OK      node v$nodeVerRaw ($($nodeCmd.Source))"
@@ -85,27 +171,34 @@ if (-not $SkipInstall) {
     Write-Host "OK      node $nodeVerRaw ($($nodeCmd.Source))"
   }
 
-  Ensure-Tool -Label "Claude Code (claude)" -CommandName "claude" `
-    -FallbackPaths @((Join-Path $HOME ".local\bin\claude.exe")) `
-    -Installer { Invoke-Expression (Invoke-RestMethod -Uri "https://claude.ai/install.ps1") }
-
-  Ensure-Tool -Label "Codex (@openai/codex)" -CommandName "codex" `
-    -Installer { npm install -g @openai/codex }
-
-  Ensure-Tool -Label "Antigravity CLI (agy)" -CommandName "agy" `
-    -FallbackPaths @((Join-Path $env:LOCALAPPDATA "agy\bin\agy.exe")) `
-    -Installer { Invoke-Expression (Invoke-RestMethod -Uri "https://antigravity.google/cli/install.ps1") }
-
-  Ensure-Tool -Label "DeepSeek Harness (@deepseek-ai/dsh)" -CommandName "dsh" `
-    -Installer { npm install -g @deepseek-ai/dsh }
-
-  Ensure-Tool -Label "DeepSeek ACP (deepseek-acp)" -CommandName "deepseek-acp" `
-    -Installer { npm install -g deepseek-acp }
-
+  foreach ($t in $tools) {
+    $found = Test-CommandOrPaths -CommandName $t.Cmd -FallbackPaths $t.Fallbacks
+    if ($found) {
+      Write-Host "OK      $($t.Label) ($found)"
+      continue
+    }
+    Write-Host "MISSING $($t.Label) -> installing..."
+    try {
+      & $t.Installer
+      if ($LASTEXITCODE -and $LASTEXITCODE -ne 0) {
+        throw "installer exited with code $LASTEXITCODE"
+      }
+      Refresh-SessionPath
+      $after = Test-CommandOrPaths -CommandName $t.Cmd -FallbackPaths $t.Fallbacks
+      if ($after) {
+        Write-Host "INST    $($t.Label) ($after)"
+      } else {
+        Write-Warning "$($t.Label) installed, but '$($t.Cmd)' is not yet visible on PATH (open a new shell to verify)."
+      }
+    } catch {
+      Write-Warning "FAILED  $($t.Label) : $($_.Exception.Message)"
+      $failures.Add($t.Label) | Out-Null
+    }
+  }
   Write-Host ""
 }
 
-# 1. Copy package into ~/.agents/t3-team if invoked from another location (e.g., extracted zip or git clone)
+# 2. Copy package into ~/.agents/t3-team if invoked from another location
 Write-Host "=== Step 2: Syncing t3-team rules & skills ==="
 if ($scriptDir.TrimEnd('\') -ine $targetRoot.TrimEnd('\')) {
   Write-Host "Installing package into $targetRoot ..."
@@ -117,6 +210,7 @@ if ($scriptDir.TrimEnd('\') -ine $targetRoot.TrimEnd('\')) {
     "SETUP_WITH_AI.md",
     "deepseek-acp-mcp-proxy.mjs",
     "deepseek-mcp-servers.json",
+    "patch-deepseek-acp.mjs",
     "install.ps1",
     "install.sh",
     "roles"
@@ -134,12 +228,10 @@ function Set-SafeHardLink {
     [Parameter(Mandatory = $true)][string]$LinkPath,
     [Parameter(Mandatory = $true)][string]$TargetPath
   )
-
   $parent = Split-Path -Parent $LinkPath
   if (-not (Test-Path -LiteralPath $parent)) {
     New-Item -ItemType Directory -Force -Path $parent | Out-Null
   }
-
   $targetHash = (Get-FileHash -LiteralPath $TargetPath -Algorithm SHA256).Hash
   if (Test-Path -LiteralPath $LinkPath) {
     $existing = Get-Item -LiteralPath $LinkPath -Force
@@ -155,37 +247,47 @@ function Set-SafeHardLink {
     }
     Remove-Item -LiteralPath $LinkPath -Force
   }
-
   New-Item -ItemType HardLink -Path $LinkPath -Target $TargetPath | Out-Null
   Write-Host "LINK    $LinkPath -> $TargetPath"
 }
 
 $globalRulesSrc = Join-Path $targetRoot "GLOBAL_RULES.md"
 $skillSrc = Join-Path $targetRoot "SKILL.md"
+foreach ($p in $ruleLinks) { Set-SafeHardLink -LinkPath $p -TargetPath $globalRulesSrc }
+foreach ($p in $skillLinks) { Set-SafeHardLink -LinkPath $p -TargetPath $skillSrc }
 
-# 2. Global rules hardlinks (4 providers)
-$ruleLinks = @(
-  (Join-Path $HOME ".claude\CLAUDE.md"),
-  (Join-Path $HOME ".codex\AGENTS.md"),
-  (Join-Path $HOME ".agents\AGENTS.md"),
-  (Join-Path $HOME ".gemini\GEMINI.md")
-)
-foreach ($p in $ruleLinks) {
-  Set-SafeHardLink -LinkPath $p -TargetPath $globalRulesSrc
+# 3. Install git post-merge hook so `git pull` never silently leaves broken hardlinks
+$gitHooksDir = Join-Path $targetRoot ".git\hooks"
+if (Test-Path -LiteralPath (Join-Path $targetRoot ".git")) {
+  New-Item -ItemType Directory -Force -Path $gitHooksDir | Out-Null
+  $hookPath = Join-Path $gitHooksDir "post-merge"
+  $hookContent = "#!/bin/sh`n# Auto re-sync t3-team hardlinks after git pull`npowershell -ExecutionPolicy Bypass -File `"`$HOME/.agents/t3-team/install.ps1`" -SkipInstall`n"
+  [System.IO.File]::WriteAllText($hookPath, $hookContent, (New-Object System.Text.UTF8Encoding($false)))
+  Write-Host "OK      git post-merge hook installed ($hookPath)"
 }
 
-# 3. Skill hardlinks (real directories so Antigravity discovers SKILL.md)
-$skillLinks = @(
-  (Join-Path $HOME ".claude\skills\t3-team\SKILL.md"),
-  (Join-Path $HOME ".codex\skills\t3-team\SKILL.md"),
-  (Join-Path $HOME ".agents\skills\t3-team\SKILL.md"),
-  (Join-Path $HOME ".gemini\config\skills\t3-team\SKILL.md")
-)
-foreach ($p in $skillLinks) {
-  Set-SafeHardLink -LinkPath $p -TargetPath $skillSrc
+# 4. Patch upstream deepseek-acp options.js bug (reasoning category: model -> thought_level)
+$patchHelper = Join-Path $targetRoot "patch-deepseek-acp.mjs"
+if (-not $SkipInstall -and (Test-Path -LiteralPath $patchHelper) -and (Get-Command node -ErrorAction SilentlyContinue)) {
+  Write-Host ""
+  Write-Host "=== Step 3: Patching deepseek-acp upstream bug ==="
+  & node $patchHelper
+  if ($LASTEXITCODE -ne 0) {
+    $failures.Add("patch-deepseek-acp") | Out-Null
+  }
 }
 
-# 4. Optional: sync ~/.gemini/config/mcp_config.json into T3 Code's isolated Antigravity config(s)
+# 5. Optional: configure T3 Code settings.json for DeepSeek Harness proxy
+if ($ConfigureT3 -and (Test-Path -LiteralPath $patchHelper) -and (Get-Command node -ErrorAction SilentlyContinue)) {
+  Write-Host ""
+  Write-Host "=== Step 4: Configuring T3 Code settings.json ==="
+  & node $patchHelper --configure-t3
+  if ($LASTEXITCODE -ne 0) {
+    $failures.Add("configure-t3") | Out-Null
+  }
+}
+
+# 6. Optional: sync ~/.gemini/config/mcp_config.json into T3 Code's isolated Antigravity config(s)
 if ($LinkAntigravityMcp) {
   $globalMcp = Join-Path $HOME ".gemini\config\mcp_config.json"
   $agBase = Join-Path $HOME ".t3\userdata\providers\antigravity"
@@ -201,7 +303,6 @@ if ($LinkAntigravityMcp) {
   }
 }
 
-# 5. Print T3 Code DeepSeek Harness configuration snippet
 $nodeCmd = Get-Command node -ErrorAction SilentlyContinue
 $nodePath = if ($nodeCmd) { $nodeCmd.Source } else { "node" }
 $proxyPath = Join-Path $targetRoot "deepseek-acp-mcp-proxy.mjs"
@@ -209,11 +310,12 @@ $proxyPath = Join-Path $targetRoot "deepseek-acp-mcp-proxy.mjs"
 Write-Host ""
 Write-Host "=== Done! Next steps in T3 Code ==="
 Write-Host "1. Sign in / enable providers: Claude, Codex, Antigravity, DeepSeek Harness."
-Write-Host "2. In T3 Code -> DeepSeek Harness provider settings:"
+Write-Host "2. In T3 Code -> DeepSeek Harness provider settings (or re-run with -ConfigureT3):"
 Write-Host "   commandPath : $nodePath"
 Write-Host "   commandArgs : [$proxyPath]"
+Write-Host "3. Run 'powershell -ExecutionPolicy Bypass -File `"$targetRoot\install.ps1`" -Check' anytime to diagnose."
 
-if ($installFailures.Count -gt 0) {
-  Write-Warning "Some installers failed: $($installFailures -join ', '). Re-run after checking network/permissions."
+if ($failures.Count -gt 0) {
+  Write-Warning "Some steps failed: $($failures -join ', '). Re-run after checking network/permissions."
   exit 1
 }

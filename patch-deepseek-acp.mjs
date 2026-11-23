@@ -1,0 +1,212 @@
+import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { loadExtraMcpServers, resolveDeepseekAcpBin } from './deepseek-acp-mcp-proxy.mjs'
+
+const __dirname = dirname(fileURLToPath(import.meta.url))
+const args = new Set(process.argv.slice(2))
+
+// Match only the REASONING_OPTION block in deepseek-acp/lib/config/options.js
+const UNPATCHED_RE =
+  /(id:\s*REASONING_OPTION[\s\S]{0,240}?category:\s*['"])model(['"])/
+const PATCHED_RE =
+  /id:\s*REASONING_OPTION[\s\S]{0,240}?category:\s*['"]thought_level['"]/
+
+function resolveOptionsPath() {
+  const binPath = resolveDeepseekAcpBin()
+  return join(dirname(binPath), 'config', 'options.js')
+}
+
+function handlePatch({ checkOnly }) {
+  let optionsPath
+  try {
+    optionsPath = resolveOptionsPath()
+  } catch (err) {
+    console.error(`FAIL    deepseek-acp not found: ${err?.message ?? err}`)
+    return 1
+  }
+
+  if (!existsSync(optionsPath)) {
+    console.error(`FAIL    options.js not found at ${optionsPath}`)
+    return 1
+  }
+
+  const content = readFileSync(optionsPath, 'utf8')
+  if (PATCHED_RE.test(content)) {
+    console.log(`OK      deepseek-acp options.js already fixed (${optionsPath})`)
+    return 0
+  }
+
+  if (!UNPATCHED_RE.test(content)) {
+    console.log(
+      `WARN    deepseek-acp options.js has unexpected structure (upstream may have refactored): ${optionsPath}`,
+    )
+    return 0
+  }
+
+  if (checkOnly) {
+    console.error(
+      `WARN    deepseek-acp options.js still has category:'model' bug (${optionsPath}) — run install script or node patch-deepseek-acp.mjs`,
+    )
+    return 2
+  }
+
+  const backupPath = `${optionsPath}.orig.bak`
+  if (!existsSync(backupPath)) {
+    copyFileSync(optionsPath, backupPath)
+  }
+  const updated = content.replace(UNPATCHED_RE, '$1thought_level$2')
+  writeFileSync(optionsPath, updated, 'utf8')
+  console.log(`PATCHED deepseek-acp options.js (reasoning category: model -> thought_level) (${optionsPath})`)
+  return 0
+}
+
+async function handleCheckMcp() {
+  const servers = loadExtraMcpServers()
+  if (servers.length === 0) {
+    console.log('WARN    No active MCP servers configured in deepseek-mcp-servers.json')
+    return 0
+  }
+  const initPayload = JSON.stringify({
+    jsonrpc: '2.0',
+    id: 1,
+    method: 'initialize',
+    params: {
+      protocolVersion: '2025-03-26',
+      capabilities: {},
+      clientInfo: { name: 't3-team-doctor', version: '1.0' },
+    },
+  })
+  let failures = 0
+  await Promise.all(
+    servers.map(async (server) => {
+      if (server.type !== 'http' || !server.url) {
+        console.log(`OK      MCP ${server.name} (stdio: ${server.command})`)
+        return
+      }
+      const headers = {
+        'content-type': 'application/json',
+        accept: 'application/json, text/event-stream',
+      }
+      if (Array.isArray(server.headers)) {
+        for (const h of server.headers) {
+          if (h?.name && typeof h.value === 'string') headers[h.name] = h.value
+        }
+      }
+      const t0 = Date.now()
+      try {
+        const res = await fetch(server.url, {
+          method: 'POST',
+          headers,
+          body: initPayload,
+          signal: AbortSignal.timeout(8000),
+        })
+        const ms = Date.now() - t0
+        await res.body?.cancel?.()
+        if (res.status >= 200 && res.status < 500) {
+          console.log(`OK      MCP ${server.name} handshake HTTP ${res.status} (${ms}ms) -> ${server.url}`)
+        } else {
+          failures += 1
+          console.error(
+            `FAIL    MCP ${server.name} returned HTTP ${res.status} (${ms}ms) -> ${server.url}`,
+          )
+        }
+      } catch (err) {
+        failures += 1
+        console.error(
+          `FAIL    MCP ${server.name} unreachable (${err?.name ?? 'Error'}: ${err?.message ?? err}) -> ${server.url}`,
+        )
+      }
+    }),
+  )
+  return failures > 0 ? 1 : 0
+}
+
+function getT3SettingsPath() {
+  return join(homedir(), '.t3', 'userdata', 'settings.json')
+}
+
+function handleConfigureT3({ checkOnly }) {
+  const settingsPath = getT3SettingsPath()
+  const proxyPath = join(__dirname, 'deepseek-acp-mcp-proxy.mjs')
+  const nodePath = process.execPath
+
+  if (!existsSync(settingsPath)) {
+    if (checkOnly) {
+      console.error(`WARN    T3 Code settings not found (${settingsPath})`)
+      return 2
+    }
+    mkdirSync(dirname(settingsPath), { recursive: true })
+  }
+
+  let data = {}
+  if (existsSync(settingsPath)) {
+    try {
+      data = JSON.parse(readFileSync(settingsPath, 'utf8'))
+    } catch (err) {
+      console.error(`FAIL    Cannot parse ${settingsPath}: ${err?.message ?? err}`)
+      return 1
+    }
+  }
+
+  const inst = data?.providerInstances?.acpRegistry_deepseek_harness
+  const currentArgs = Array.isArray(inst?.config?.commandArgs) ? inst.config.commandArgs : []
+  const isConfigured =
+    inst?.enabled !== false &&
+    currentArgs.some((a) => typeof a === 'string' && a.endsWith('deepseek-acp-mcp-proxy.mjs'))
+
+  if (checkOnly) {
+    if (isConfigured) {
+      console.log(`OK      T3 Code settings points DeepSeek Harness to proxy (${settingsPath})`)
+      return 0
+    }
+    console.error(
+      `WARN    T3 Code settings does not point acpRegistry_deepseek_harness to deepseek-acp-mcp-proxy.mjs (${settingsPath})`,
+    )
+    return 2
+  }
+
+  if (existsSync(settingsPath)) {
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-')
+    const backup = `${settingsPath}.bak.${stamp}`
+    copyFileSync(settingsPath, backup)
+    console.log(`BACKUP  ${settingsPath} -> ${backup}`)
+  }
+
+  if (!data.providerInstances || typeof data.providerInstances !== 'object') {
+    data.providerInstances = {}
+  }
+  const prev = data.providerInstances.acpRegistry_deepseek_harness || {}
+  data.providerInstances.acpRegistry_deepseek_harness = {
+    ...prev,
+    driver: prev.driver || 'acpRegistry',
+    displayName: prev.displayName || 'DeepSeek Harness',
+    enabled: true,
+    config: {
+      ...(prev.config && typeof prev.config === 'object' ? prev.config : {}),
+      commandPath: nodePath,
+      commandArgs: [proxyPath],
+      source: 'local',
+    },
+  }
+
+  writeFileSync(settingsPath, JSON.stringify(data, null, 2) + '\n', 'utf8')
+  console.log(`UPDATED T3 Code DeepSeek Harness config (${settingsPath})`)
+  return 0
+}
+
+async function main() {
+  if (args.has('--check-mcp')) {
+    process.exit(await handleCheckMcp())
+  }
+  if (args.has('--check-t3')) {
+    process.exit(handleConfigureT3({ checkOnly: true }))
+  }
+  if (args.has('--configure-t3')) {
+    process.exit(handleConfigureT3({ checkOnly: false }))
+  }
+  process.exit(handlePatch({ checkOnly: args.has('--check') }))
+}
+
+main()
