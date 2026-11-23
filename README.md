@@ -21,20 +21,26 @@ Authoritative `providerInstanceId`, `model`, `target.options`, and `isolation` s
 
 ## Install on a New Machine
 
-1. Copy or clone this entire folder to the new machine (anywhere, or directly to `~/.agents/t3-team`).
-2. Run the installer:
+Prerequisite: Node.js `>= 22.19.0` (required by `deepseek-acp`).
+
+1. Clone or copy this repository to `~/.agents/t3-team` (or anywhere else — the installer copies into `~/.agents/t3-team` automatically):
+   ```powershell
+   gh repo clone Yueby/t3-team "$HOME\.agents\t3-team"
+   ```
+2. Run the installer. It automatically checks and installs any missing agent CLIs (`claude`, `@openai/codex`, `agy`, `@deepseek-ai/dsh`, and `deepseek-acp`) and links all global rules and skills:
    - **Windows (PowerShell)**:
      ```powershell
-     powershell -ExecutionPolicy Bypass -File .\install.ps1
+     powershell -ExecutionPolicy Bypass -File "$HOME\.agents\t3-team\install.ps1"
      ```
-     *(Optional: pass `-LinkAntigravityMcp` to also hardlink `~/.gemini/config/mcp_config.json` into T3 Code's isolated Antigravity config directory.)*
+     - Pass `-SkipInstall` to only refresh hardlinks (e.g., after `git pull`).
+     - Pass `-LinkAntigravityMcp` to also hardlink `~/.gemini/config/mcp_config.json` into T3 Code's isolated Antigravity config directory.
    - **macOS / Linux**:
      ```bash
-     chmod +x ./install.sh && ./install.sh
+     chmod +x "$HOME/.agents/t3-team/install.sh" && "$HOME/.agents/t3-team/install.sh"
      ```
+     - Pass `--skip-install` to only refresh hardlinks.
 3. Configure providers in **T3 Code**:
    - Sign in / enable **Claude**, **Codex**, **Antigravity**, and **DeepSeek Harness**.
-   - Install `deepseek-acp` globally (`npm i -g deepseek-acp`).
    - In T3 Code's **DeepSeek Harness** provider config, set:
      - `commandPath`: path to `node` (printed by the install script)
      - `commandArgs`: `["<HOME>/.agents/t3-team/deepseek-acp-mcp-proxy.mjs"]`

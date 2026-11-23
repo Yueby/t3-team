@@ -1,4 +1,5 @@
 param(
+  [switch]$SkipInstall,
   [switch]$LinkAntigravityMcp
 )
 
@@ -7,8 +8,105 @@ $ErrorActionPreference = "Stop"
 $scriptDir = (Resolve-Path -LiteralPath $PSScriptRoot).Path
 $targetRoot = Join-Path $HOME ".agents\t3-team"
 $timestamp = Get-Date -Format "yyyyMMdd-HHmmss"
+$installFailures = [System.Collections.Generic.List[string]]::new()
+
+function Refresh-SessionPath {
+  $machinePath = [Environment]::GetEnvironmentVariable("Path", "Machine")
+  $userPath = [Environment]::GetEnvironmentVariable("Path", "User")
+  $extraDirs = @(
+    (Join-Path $HOME ".local\bin"),
+    (Join-Path $env:LOCALAPPDATA "agy\bin")
+  ) | Where-Object { $_ -and (Test-Path -LiteralPath $_) }
+  $parts = @($machinePath, $userPath) + $extraDirs | Where-Object { $_ }
+  $env:Path = ($parts -join ";")
+}
+
+function Test-CommandOrPaths {
+  param(
+    [Parameter(Mandatory = $true)][string]$CommandName,
+    [string[]]$FallbackPaths = @()
+  )
+  $cmd = Get-Command $CommandName -ErrorAction SilentlyContinue
+  if ($cmd) { return $cmd.Source }
+  foreach ($p in $FallbackPaths) {
+    if ($p -and (Test-Path -LiteralPath $p)) { return $p }
+  }
+  return $null
+}
+
+function Ensure-Tool {
+  param(
+    [Parameter(Mandatory = $true)][string]$Label,
+    [Parameter(Mandatory = $true)][string]$CommandName,
+    [string[]]$FallbackPaths = @(),
+    [Parameter(Mandatory = $true)][scriptblock]$Installer
+  )
+  $found = Test-CommandOrPaths -CommandName $CommandName -FallbackPaths $FallbackPaths
+  if ($found) {
+    Write-Host "OK      $Label ($found)"
+    return
+  }
+  Write-Host "MISSING $Label -> installing..."
+  try {
+    & $Installer
+    if ($LASTEXITCODE -and $LASTEXITCODE -ne 0) {
+      throw "installer exited with code $LASTEXITCODE"
+    }
+    Refresh-SessionPath
+    $after = Test-CommandOrPaths -CommandName $CommandName -FallbackPaths $FallbackPaths
+    if ($after) {
+      Write-Host "INST    $Label ($after)"
+    } else {
+      Write-Warning "$Label installer finished, but '$CommandName' is not yet visible on PATH (open a new shell to verify)."
+    }
+  } catch {
+    Write-Warning "FAILED  $Label : $($_.Exception.Message)"
+    $installFailures.Add($Label) | Out-Null
+  }
+}
+
+# 0. Check & install required agent CLIs and DeepSeek ACP
+if (-not $SkipInstall) {
+  Write-Host "=== Step 1: Checking Node.js & required agents ==="
+  $nodeCmd = Get-Command node -ErrorAction SilentlyContinue
+  $npmCmd = Get-Command npm -ErrorAction SilentlyContinue
+  if (-not $nodeCmd -or -not $npmCmd) {
+    throw "Node.js (>= 22.19.0) and npm are required first. Install Node.js from https://nodejs.org/ and re-run."
+  }
+  $nodeVerRaw = (& node -v).Trim().TrimStart('v')
+  try {
+    $nodeVer = [version]$nodeVerRaw
+    if ($nodeVer -lt [version]"22.19.0") {
+      Write-Warning "Node.js v$nodeVerRaw detected; deepseek-acp requires >= 22.19.0."
+    } else {
+      Write-Host "OK      node v$nodeVerRaw ($($nodeCmd.Source))"
+    }
+  } catch {
+    Write-Host "OK      node $nodeVerRaw ($($nodeCmd.Source))"
+  }
+
+  Ensure-Tool -Label "Claude Code (claude)" -CommandName "claude" `
+    -FallbackPaths @((Join-Path $HOME ".local\bin\claude.exe")) `
+    -Installer { Invoke-Expression (Invoke-RestMethod -Uri "https://claude.ai/install.ps1") }
+
+  Ensure-Tool -Label "Codex (@openai/codex)" -CommandName "codex" `
+    -Installer { npm install -g @openai/codex }
+
+  Ensure-Tool -Label "Antigravity CLI (agy)" -CommandName "agy" `
+    -FallbackPaths @((Join-Path $env:LOCALAPPDATA "agy\bin\agy.exe")) `
+    -Installer { Invoke-Expression (Invoke-RestMethod -Uri "https://antigravity.google/cli/install.ps1") }
+
+  Ensure-Tool -Label "DeepSeek Harness (@deepseek-ai/dsh)" -CommandName "dsh" `
+    -Installer { npm install -g @deepseek-ai/dsh }
+
+  Ensure-Tool -Label "DeepSeek ACP (deepseek-acp)" -CommandName "deepseek-acp" `
+    -Installer { npm install -g deepseek-acp }
+
+  Write-Host ""
+}
 
 # 1. Copy package into ~/.agents/t3-team if invoked from another location (e.g., extracted zip or git clone)
+Write-Host "=== Step 2: Syncing t3-team rules & skills ==="
 if ($scriptDir.TrimEnd('\') -ine $targetRoot.TrimEnd('\')) {
   Write-Host "Installing package into $targetRoot ..."
   New-Item -ItemType Directory -Force -Path $targetRoot | Out-Null
@@ -46,19 +144,19 @@ function Set-SafeHardLink {
     $existing = Get-Item -LiteralPath $LinkPath -Force
     $existingHash = (Get-FileHash -LiteralPath $LinkPath -Algorithm SHA256).Hash
     if ($existing.LinkType -eq "HardLink" -and $existingHash -eq $targetHash) {
-      Write-Host "OK   (already linked) $LinkPath"
+      Write-Host "OK      (already linked) $LinkPath"
       return
     }
     if ($existingHash -ne $targetHash) {
       $backup = "$LinkPath.bak.$timestamp"
       Copy-Item -LiteralPath $LinkPath -Destination $backup -Force
-      Write-Host "BACKED UP existing file -> $backup"
+      Write-Host "BACKUP  $LinkPath -> $backup"
     }
     Remove-Item -LiteralPath $LinkPath -Force
   }
 
   New-Item -ItemType HardLink -Path $LinkPath -Target $TargetPath | Out-Null
-  Write-Host "LINK $LinkPath -> $TargetPath"
+  Write-Host "LINK    $LinkPath -> $TargetPath"
 }
 
 $globalRulesSrc = Join-Path $targetRoot "GLOBAL_RULES.md"
@@ -98,7 +196,7 @@ if ($LinkAntigravityMcp) {
       }
     }
   } else {
-    Write-Host "SKIP Antigravity MCP link (missing $globalMcp or $agBase)"
+    Write-Host "SKIP    Antigravity MCP link (missing $globalMcp or $agBase)"
   }
 }
 
@@ -110,7 +208,11 @@ $proxyPath = Join-Path $targetRoot "deepseek-acp-mcp-proxy.mjs"
 Write-Host ""
 Write-Host "=== Done! Next steps in T3 Code ==="
 Write-Host "1. Sign in / enable providers: Claude, Codex, Antigravity, DeepSeek Harness."
-Write-Host "2. Ensure deepseek-acp is installed globally: npm i -g deepseek-acp"
-Write-Host "3. In T3 Code -> DeepSeek Harness provider settings:"
+Write-Host "2. In T3 Code -> DeepSeek Harness provider settings:"
 Write-Host "   commandPath : $nodePath"
 Write-Host "   commandArgs : [$proxyPath]"
+
+if ($installFailures.Count -gt 0) {
+  Write-Warning "Some installers failed: $($installFailures -join ', '). Re-run after checking network/permissions."
+  exit 1
+}
