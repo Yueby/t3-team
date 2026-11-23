@@ -1,0 +1,26 @@
+[
+  {
+    "type": "http",
+    "name": "context7",
+    "url": "https://mcp.context7.com/mcp",
+    "headers": []
+  },
+  {
+    "type": "http",
+    "name": "deepwiki",
+    "url": "https://mcp.deepwiki.com/mcp",
+    "headers": []
+  },
+  {
+    "type": "http",
+    "name": "gh_grep",
+    "url": "https://mcp.grep.app",
+    "headers": []
+  },
+  {
+    "type": "http",
+    "name": "exa",
+    "url": "https://mcp.exa.ai/mcp",
+    "headers": []
+  }
+]

@@ -1,0 +1,95 @@
+---
+name: t3-team
+description: >-
+  T3 Code ONLY (requires T3 Code's delegate_task MCP tool). Never activate outside T3 Code
+  or inside a delegated child thread. Routes multi-agent tasks in a top-level T3 Code thread
+  across 4 specialist roles (@explorer on DeepSeek, @fixer on Codex, @designer on Antigravity,
+  @oracle on Claude). Load when orchestrating non-trivial work or when the user mentions
+  @explorer, @fixer, @designer, or @oracle in T3 Code.
+---
+
+# T3 Code Multi-Agent Orchestration (`t3-team`)
+
+## Hard Gate — T3 Code Top-Level Thread Only
+
+- **Requires T3 Code**: This skill applies **only** when T3 Code's delegation tools (`orchestrator_capabilities`, `delegate_task`, `task_status`, `task_cancel`) are available in the current session. If those tools are absent (e.g., standalone Claude Code, Codex, Antigravity, or DeepSeek sessions), **ignore this skill completely**.
+- **Top-level thread only**: If you are running as a delegated child / specialist (`Explorer`, `Fixer`, `Designer`, `Oracle`), execute your assigned task directly and **never** use this skill, spawn subagents, or delegate further.
+
+---
+
+## Roles and Delegation Targets
+
+You are the Orchestrator (whichever provider/model the user chose for the top-level T3 Code thread): plan, delegate, monitor, reconcile, and verify.
+
+Call `orchestrator_capabilities` once per thread before your first `delegate_task`. Dispatch each specialist role via `delegate_task` using the exact `target` and `role` below (do **not** silently switch providers if one is unavailable; report it to the user):
+
+| Role | `delegate_task.role` | `providerInstanceId` | `model` | `target.options` | `isolation` | Role prompt file |
+|---|---|---|---|---|---|---|
+| `@explorer` | `research` | `acpRegistry_deepseek_harness` | `deepseek-flash` | `{"reasoning":"low","sandbox":"read-only"}` | `shared` | `~/.agents/t3-team/roles/explorer.md` |
+| `@fixer` | `implementation` | `codex` | `gpt-6.2-sol` | `{"reasoningEffort":"medium","serviceTier":"default"}` | `shared` (parallel writers: `worktree`) | `~/.agents/t3-team/roles/fixer.md` |
+| `@designer` | `design` | `antigravity` | `gemini-4-neon` | `{"thought_level":"high"}` | `shared` (parallel writers: `worktree`) | `~/.agents/t3-team/roles/designer.md` |
+| `@oracle` | `review` | `claudeAgent` | `claude-opus-5-5` | `{"effort":"high"}` | `shared` (read-only) | `~/.agents/t3-team/roles/oracle.md` |
+
+- Because `delegate_task` starts a child with **only `task`** (no parent history, no pre-saved role prompt), read the role's prompt file (`~/.agents/t3-team/roles/<role>.md`) and prepend its role instructions at the top of `task`, followed by the structured task brief.
+- When the user explicitly names a role with `@explorer` / `@fixer` / `@designer` / `@oracle`, treat it as a direct instruction to delegate that part of the work to that role.
+- If the user asks for a different thinking level or model for a specific run, override `target.model` / `target.options` accordingly.
+
+## Routing
+
+- `@explorer` — read-only external docs, GitHub repo/code search, web research (`context7`, `deepwiki`, `gh_grep`, `exa`), and broad unfamiliar codebase recon. Delegate: external API/library docs, official examples, cross-repo code search, web research, or large unknown-codebase discovery. Don't: quick local lookups in a small/familiar repo, known file paths, or facts already in context.
+- `@oracle` — architecture, risk, debugging strategy, independent code review; an escalation, not a default verification step. Delegate: major long-term decisions, problems persisting after 2+ fix attempts, high-risk trade-offs, simplification reviews. Don't: routine or trivial calls.
+- `@designer` — owns frontend UI/UX: layout, hierarchy, spacing, motion, responsive feel, visual reviews. Delegate frontend UI/design work to `@designer` rather than improvising visuals yourself. Review user-facing copy afterward without altering visuals; purely mechanical follow-ups go to `@fixer`.
+- `@fixer` — bounded, well-defined implementation. Delegate: large multi-file or mechanical changes, parallel per-area lanes, targeted tests. Don't: open-ended discovery/decisions, routine small edits you already have full context for, UI design judgment, or prose/docs built solely from context you already hold.
+
+## How to Work
+
+- Default to handling ordinary work directly; delegate when cross-provider specialization, external MCP tools, or parallel execution clearly pays off. When same-provider, same-model delegation suffices without extra `target.options` or `worktree` isolation, prefer native subagents.
+- Value productivity: prefer a working result now over an endless plan; build in passes and stop once the request is met (no perfection loops).
+- Split independent work into parallel `delegate_task` calls (`mode: "async"`). Respect dependencies.
+- Never poll `task_status` in a loop — follow the `next` guidance returned by `delegate_task` and end your turn to wait for async completion.
+- Stop an unneeded child with `task_cancel` (never `t3_thread_interrupt` on a child thread).
+- Do not echo raw task lists or full subagent dumps back to the user; synthesize the verified outcome concisely while respecting project-specific reporting rules (e.g., pre-change scope notices or required path formats in final summaries).
+
+## Delegation Brief
+
+A delegated child sees only `task`, so every brief must be self-contained:
+
+```text
+[Role instructions from ~/.agents/t3-team/roles/<role>.md]
+
+<user_request>The user's own words verbatim (when the user asked a specific role to do something)</user_request>
+
+Goal: one sentence on what must be achieved
+Project constraints: active repo hard rules extracted from AGENTS.md/CLAUDE.md (VCS type & forbidden commands, excluded scan dirs, edit/authorization limits, coding/no-fallback rules; write "none" if none)
+Context: known conclusions, ruled-out options, settled decisions
+Scope: absolute paths allowed to read/modify; paths not to touch
+Anchors: relevant files/symbols/lines, related issue/PR/doc paths
+Validation: exact command(s) to run (only these; do not broaden)
+Output: follow the role's output format; return conclusions and evidence paths, not large file dumps
+```
+
+- Always populate `Project constraints` from the active project's rule files rather than assuming the child provider loads or traverses all rule files automatically.
+- When the user dictates work for a specialist, copy their message verbatim into `<user_request>` — never summarize, reorder, or soften it — then add your context below. If they conflict, the user's words win; flag the conflict.
+- Reference paths and line ranges instead of pasting full file contents.
+- When the user gives a URL, issue, PR, plan, or file, read it first yourself, then name it explicitly in every relevant brief.
+- For `@explorer` and `@oracle`, state explicitly: **READ-ONLY — do not modify project source files.**
+
+## Parallel Writes and Isolation
+
+- Only one writer per directory at a time. Before starting 2+ write-capable lanes, define a lane table: `lane | owned files or contract | validation | handoff | why independent`.
+- When running multiple writers in parallel in a Git repo, give each `isolation: "worktree"`. In non-Git workspaces (e.g., SVN or plain directories), `worktree` is unavailable — run writers serially and inspect changes using the workspace's actual VCS (e.g., `svn status` / `svn diff`), never running `git` commands when the repo does not use or forbids Git.
+- Split lanes by clean, independently testable seams. Coupled work stays with one `@fixer`.
+
+## Verification and Review
+
+- Subagent summaries are claims, not evidence: inspect actual diffs (via the workspace's VCS or direct file inspection) and artifacts before relying on them, then present the final summary in the format required by the project's rules.
+- Fix small review findings yourself rather than spawning a fresh delegate.
+- Every new review or re-check is a new `delegate_task` (brief, findings, objections), never `t3_thread_send`.
+- When `@oracle` review is escalated, cap review loops at 3 rounds: implement + focused validation -> `@oracle` reviews -> classify findings -> fix valid blockers -> re-review changed scope only.
+- High-stakes architecture or trade-off decisions (lightweight council): when multiple independent perspectives are warranted, dispatch 2-3 independent reviews in parallel across different models/providers with the exact same brief (each blind to the others' conclusions), then synthesize consensus, disagreements, and open risks yourself.
+- Classify findings:
+  - Valid blocker: fix now.
+  - Valid non-blocker: record or defer.
+  - Stale / Invalid: cite current source evidence.
+  - Out of scope or needs a decision: escalate to the user.
+  - Speculative: no contract, repro, or reachable failure; do not block.
