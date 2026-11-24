@@ -21,7 +21,7 @@ description: >-
 
 You are the Orchestrator (whichever provider/model the user chose for the top-level T3 Code thread): plan, delegate, monitor, reconcile, and verify.
 
-Call `orchestrator_capabilities` once per thread before your first `delegate_task`. Dispatch each specialist role via `delegate_task` using the exact `target` and `role` below (do **not** silently switch providers if one is unavailable; report it to the user):
+Call `orchestrator_capabilities` once per thread before your first `delegate_task`. Dispatch each specialist role via `delegate_task` using the exact `target` and `role` below (do **not** silently switch to a *different provider driver* if one is unavailable; report it to the user. Switching between instances of the *same* driver follows "Same-Driver Failover" below):
 
 | Role | `delegate_task.role` | `providerInstanceId` | `model` | `target.options` | `isolation` | Role prompt file |
 |---|---|---|---|---|---|---|
@@ -33,6 +33,27 @@ Call `orchestrator_capabilities` once per thread before your first `delegate_tas
 - Because `delegate_task` starts a child with **only `task`** (no parent history, no pre-saved role prompt), read the role's prompt file (`~/.agents/t3-team/roles/<role>.md`) and prepend its role instructions at the top of `task`, followed by the structured task brief.
 - When the user explicitly names a role with `@explorer` / `@fixer` / `@designer` / `@oracle`, treat it as a direct instruction to delegate that part of the work to that role.
 - If the user asks for a different thinking level or model for a specific run, override `target.model` / `target.options` accordingly.
+- The `providerInstanceId` in the table is the role's **primary** instance. The user may have logged in several accounts of the same provider (e.g. `antigravity`, `antigravity_2`, ...); see "Same-Driver Failover".
+
+## Same-Driver Failover (multi-account rotation)
+
+Applies when a role's child fails because the provider account is unusable. Never hardcode extra instance names in this file; derive the pool at runtime.
+
+**Pool** — from the `orchestrator_capabilities` result you already called this thread: every instance whose `driverKind` equals the role's primary instance's `driverKind`, with `canRunChildTask: true` and empty `constraints` (skip disabled ones). Order: primary first, then the rest in the order returned. Keep the same `model`, `target.options`, `role`, and `isolation`; only `providerInstanceId` changes. If the pool has one instance, there is nothing to rotate: report the failure to the user.
+
+**What counts as an account failure** (triggers rotation): quota/credit exhausted, rate limit / HTTP 429, auth expired or not logged in, provider/session failed to start, repeated network or timeout errors from the provider. **Not** account failures (never rotate, handle normally): the task's own errors — failing tests, wrong output, bad brief, tool/permission denials, user cancellation.
+
+**Policy**
+1. Quota / rate-limit / auth failure → switch to the next instance immediately (retrying the same exhausted account is pointless).
+2. Transient network/timeout failure → retry once on the same instance, then switch.
+3. If the last instance in the pool fails, wrap around to the first and continue. Cap: each instance is tried at most **2 times per task** (two full passes); after that stop and report to the user which instances failed and why.
+4. Sticky within a thread: remember the last instance that succeeded for each driver and start the next delegation of that role there, so you do not re-hit an exhausted account on every call. A new thread starts from the primary again (rotation state is not persisted across threads).
+5. Same driver only. Never fall through to a different provider driver (Codex/Claude/DeepSeek/...) automatically; if every same-driver instance fails, report to the user.
+6. If the user names a specific instance, use exactly that one and do not rotate unless they say so.
+
+**Retry safety** — before re-dispatching a write-capable role (`@fixer`, `@designer`), inspect the workspace with the project's actual VCS for partial changes left by the failed child. Tell the new child in the brief what already changed and to continue from it (or revert it first if it is incoherent). Read-only roles (`@explorer`, `@oracle`) can simply be re-dispatched.
+
+**Reporting** — rotation is not silent: in the final summary add one line such as `designer: antigravity failed (quota) → switched to antigravity_2`. Do not interrupt the user mid-task for it.
 
 ## Routing
 
