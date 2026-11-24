@@ -41,12 +41,16 @@ Applies when a role's child fails because the provider account is unusable. Neve
 
 **Pool** — from the `orchestrator_capabilities` result you already called this thread: every instance whose `driverKind` equals the role's primary instance's `driverKind`, with `canRunChildTask: true` and empty `constraints` (skip disabled ones). Order: primary first, then the rest in the order returned. Keep the same `model`, `target.options`, `role`, and `isolation`; only `providerInstanceId` changes. If the pool has one instance, there is nothing to rotate: report the failure to the user.
 
+`driverKind` can be a generic driver shared by unrelated providers (DeepSeek Harness is `acpRegistry`, which would also match any other ACP-registry agent). For `@explorer`, only accept instances whose `providerInstanceId` starts with `acpRegistry_deepseek`; never rotate into another ACP-registry agent.
+
+**Model missing on the backup instance** — if the next instance's model list does not contain the role's table `model`, do not dispatch it blindly: pick the closest model in the same family on that instance (keep the closest-equivalent `target.options` values that instance accepts), and state the substitution in the final summary. If no same-family model exists, skip that instance.
+
 **What counts as an account failure** (triggers rotation): quota/credit exhausted, rate limit / HTTP 429, auth expired or not logged in, provider/session failed to start, repeated network or timeout errors from the provider. **Not** account failures (never rotate, handle normally): the task's own errors — failing tests, wrong output, bad brief, tool/permission denials, user cancellation.
 
 **Policy**
 1. Quota / rate-limit / auth failure → switch to the next instance immediately (retrying the same exhausted account is pointless).
 2. Transient network/timeout failure → retry once on the same instance, then switch.
-3. If the last instance in the pool fails, wrap around to the first and continue. Cap: each instance is tried at most **2 times per task** (two full passes); after that stop and report to the user which instances failed and why.
+3. Cap per task: an instance that failed with quota / rate-limit / auth is **not tried again** in that task (it will still be exhausted). An instance that failed only with transient network/timeout may be tried once more after the rest of the pool has been tried (at most 2 attempts total). When no instance is left to try, stop and report to the user which instances failed and why.
 4. Sticky within a thread: remember the last instance that succeeded for each driver and start the next delegation of that role there, so you do not re-hit an exhausted account on every call. A new thread starts from the primary again (rotation state is not persisted across threads).
 5. Same driver only. Never fall through to a different provider driver (Codex/Claude/DeepSeek/...) automatically; if every same-driver instance fails, report to the user.
 6. If the user names a specific instance, use exactly that one and do not rotate unless they say so.
