@@ -186,6 +186,9 @@ if (isMain) {
     process.exit(1)
   })
 
+  // Child may exit before we finish writing (EPIPE); the 'exit' handler reports the real status.
+  child.stdin.on('error', () => {})
+
   let inBuf = ''
   process.stdin.setEncoding('utf8')
   process.stdin.on('data', (chunk) => {
