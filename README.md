@@ -4,12 +4,12 @@ Portable T3 Code multi-agent orchestration pack across 4 providers (`DeepSeek Ha
 
 ## Package Contents
 
-- `GLOBAL_RULES.md` — Thin universal rules + T3 Code orchestration trigger (hardlinked to all 4 providers).
+- `T3_RULES.md` — The T3 Code orchestration trigger section. The installer injects it between `<!-- t3-team:begin -->` / `<!-- t3-team:end -->` markers into each agent's own global rules file (`CLAUDE.md` / `AGENTS.md` / `GEMINI.md`); the rest of those files is never touched.
 - `SKILL.md` — Authoritative role roster (`providerInstanceId`, `model`, `target.options`, `isolation`), routing rules, brief template, and review loop policy.
 - `roles/` — Role prompt files (`explorer.md`, `fixer.md`, `designer.md`, `oracle.md`).
 - `deepseek-acp-mcp-proxy.mjs` & `deepseek-mcp-servers.json` — ACP stdio proxy injecting external search/doc MCPs (`context7`, `deepwiki`, `gh_grep`, `exa`) into DeepSeek Harness (`@explorer`) and fixing `reasoning` option categorization (`model` -> `thought_level`) on the wire. Supports optional git-ignored `deepseek-mcp-servers.local.json` overrides, `"disabled": true`, and `DEEPSEEK_DISABLE_MCP`.
 - `patch-deepseek-acp.mjs` — Cross-platform helper used by the installers to idempotently patch the upstream `deepseek-acp/lib/config/options.js` bug (`REASONING_OPTION` `category: 'model'` -> `'thought_level'`), check MCP reachability, and optionally configure T3 Code `settings.json`.
-- `install.ps1` / `install.sh` — One-command installer & doctor for Windows and macOS/Linux (installs missing CLIs + `deepseek-acp`, patches `deepseek-acp`, creates all 8 hardlinks, and installs a git `post-merge` hook so `git pull` never silently breaks hardlinks).
+- `install.ps1` / `install.sh` — One-command installer & doctor for Windows and macOS/Linux (installs missing CLIs + `deepseek-acp`, patches `deepseek-acp`, syncs the `t3-team` block into 4 global rules files, creates 4 `SKILL.md` hardlinks, and installs a git `post-merge` hook so `git pull` re-syncs them).
 - `SETUP_WITH_AI.md` — Step-by-step runbook you can hand to any AI assistant on a new machine to finish environment setup, T3 Code `settings.json`, DSH search MCP tuning, and smoke tests.
 
 ## Quick Setup via AI (Recommended on a New Machine)
@@ -29,6 +29,14 @@ Authoritative `providerInstanceId`, `model`, `target.options`, and `isolation` s
 - `@designer` (`roles/designer.md`): Frontend UI/UX design, layout, styling, motion, visual review.
 - `@oracle` (`roles/oracle.md`): Architecture, hard debugging, independent code review (escalation).
 
+## Failover & Fallback
+
+Defined in `SKILL.md` ("Same-Driver Failover" and "Cross-Driver Fallback"):
+
+- **Same-driver multi-account rotation**: when a role's provider account fails (quota, rate limit, auth expired, session failed to start, repeated network errors), the orchestrator switches to another logged-in instance of the **same** provider (e.g. `antigravity` -> `antigravity_2`). The pool is derived at runtime from `orchestrator_capabilities` (same `driverKind`, `canRunChildTask: true`, no `constraints`); no extra instance names are hardcoded. To add an account, add and sign in to another instance of that provider in T3 Code settings.
+- **Cross-driver fallback (explicit list only)**: `@designer` falls back to `claudeAgent` / `claude-sonnet-5-5` (`effort: high`) only after all Antigravity instances failed with quota / rate-limit / auth errors. Other roles never switch provider automatically; they report to the user.
+- Every switch is reported in one line in the final summary. Rotation state is not persisted across threads.
+
 ## Install on a New Machine
 
 Prerequisite: Node.js `>= 22.19.0` (required by `deepseek-acp`).
@@ -43,7 +51,7 @@ Prerequisite: Node.js `>= 22.19.0` (required by `deepseek-acp`).
      powershell -ExecutionPolicy Bypass -File "$HOME\.agents\t3-team\install.ps1"
      ```
      - `-ConfigureT3` — also back up and update `~/.t3/userdata/settings.json` for `acpRegistry_deepseek_harness`.
-     - `-Check` — read-only doctor (checks Node, 5 CLIs, 8 hardlinks, `deepseek-acp` patch, T3 settings, and search MCP reachability).
+     - `-Check` — read-only doctor (checks Node, 5 CLIs, 4 rules blocks, 4 skill hardlinks, `deepseek-acp` patch, T3 settings, and search MCP reachability).
      - `-SkipInstall` — only refresh hardlinks (auto-run on `git pull` via `post-merge` hook).
      - `-LinkAntigravityMcp` — also hardlink `~/.gemini/config/mcp_config.json` into T3 Code's isolated Antigravity config directory.
    - **macOS / Linux**:
@@ -66,15 +74,19 @@ Prerequisite: Node.js `>= 22.19.0` (required by `deepseek-acp`).
    - Codex: `~/.codex/config.toml` (`[mcp_servers.<name>]`)
    - Antigravity: `~/.gemini/config/mcp_config.json` (plus run `install.ps1 -LinkAntigravityMcp` on Windows so T3 Code's Antigravity instance shares it)
 
-## Managed Hardlinks
+## Managed Rules Blocks & Hardlinks
 
-`install.ps1` / `install.sh` keeps one single source of truth in `~/.agents/t3-team/` (backing up any differing existing file before linking):
+`install.ps1` / `install.sh` keeps one single source of truth in `~/.agents/t3-team/`. Nothing is backed up: the repo is the source of truth, so edit `~/.agents/t3-team/` and push to GitHub.
 
-- `~/.agents/t3-team/GLOBAL_RULES.md` ->
-  - `~/.claude/CLAUDE.md`
-  - `~/.codex/AGENTS.md`
-  - `~/.agents/AGENTS.md`
-  - `~/.gemini/GEMINI.md`
+**Rules blocks** — each agent's own global prompt file is **not** replaced. Only the section between `<!-- t3-team:begin -->` and `<!-- t3-team:end -->` is owned by this pack and is rewritten from `T3_RULES.md` on every install / `git pull`. If a file has no markers yet, the block is appended (an old un-marked `## Multi-agent orchestration (T3 Code only)` section is replaced in place); a missing file is created with just the block. Anything else in these files is yours and is never touched:
+
+- `~/.claude/CLAUDE.md`
+- `~/.codex/AGENTS.md`
+- `~/.agents/AGENTS.md`
+- `~/.gemini/GEMINI.md`
+
+**Skill hardlinks** — `SKILL.md` is hardlinked so every provider reads the same file:
+
 - `~/.agents/t3-team/SKILL.md` ->
   - `~/.claude/skills/t3-team/SKILL.md`
   - `~/.codex/skills/t3-team/SKILL.md`

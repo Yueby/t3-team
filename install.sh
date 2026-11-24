@@ -15,11 +15,10 @@ done
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 TARGET_ROOT="$HOME/.agents/t3-team"
-TIMESTAMP="$(date +%Y%m%d-%H%M%S)"
 export PATH="$HOME/.local/bin:$PATH"
 INSTALL_FAILURES=()
 
-RULE_LINKS=(
+RULE_FILES=(
   "$HOME/.claude/CLAUDE.md"
   "$HOME/.codex/AGENTS.md"
   "$HOME/.agents/AGENTS.md"
@@ -46,6 +45,65 @@ find_tool() {
       return 0
     fi
   done
+  return 1
+}
+
+# --- Managed t3-team block inside each agent's own global rules file ---
+# Agent global prompt files (CLAUDE.md / AGENTS.md / GEMINI.md) are the user's own; we only
+# own the section between the markers below. Everything else in those files is left untouched.
+BLOCK_BEGIN='<!-- t3-team:begin -->'
+BLOCK_END='<!-- t3-team:end -->'
+LEGACY_HEADING='## Multi-agent orchestration (T3 Code only)'
+
+# Writes the marker-wrapped block to the given file.
+write_block_file() {
+  local out="$1"
+  {
+    printf '%s\n' "$BLOCK_BEGIN"
+    tr -d '\r' < "$TARGET_ROOT/T3_RULES.md" | sed -e :a -e '/^\n*$/{$d;N;ba' -e '}'
+    printf '%s\n' "$BLOCK_END"
+  } > "$out"
+}
+
+set_managed_rules() {
+  local path="$1" block_file="$2" tmp
+  mkdir -p "$(dirname "$path")"
+  [ -e "$path" ] || : > "$path"
+  tmp="$path.t3tmp"
+  awk -v begin="$BLOCK_BEGIN" -v end="$BLOCK_END" -v legacy="$LEGACY_HEADING" -v blockfile="$block_file" '
+    function emit(   line) { while ((getline line < blockfile) > 0) print line; close(blockfile) }
+    { sub(/\r$/, "") }
+    state == 0 && $0 == begin { emit(); state = 1; done = 1; next }
+    state == 1 { if ($0 == end) state = 0; next }
+    state == 0 && !done && $0 == legacy { emit(); state = 2; done = 1; next }
+    state == 2 { if ($0 ~ /^## /) { state = 0; print ""; print $0 }; next }
+    { print }
+    END { if (!done) { if (NR > 0) print ""; emit() } }
+  ' "$path" > "$tmp"
+  if cmp -s "$tmp" "$path"; then
+    rm -f "$tmp"
+    echo "OK      (t3-team block up to date) $path"
+  else
+    # mv replaces the file with a new inode, which also detaches any legacy hardlink.
+    mv -f "$tmp" "$path"
+    echo "UPDATE  t3-team block in $path"
+  fi
+}
+
+check_managed_rules() {
+  local path="$1" block_file="$2"
+  if [ ! -e "$path" ]; then
+    echo "FAIL    missing $path"
+    return 1
+  fi
+  if tr -d '\r' < "$path" | awk -v bf="$block_file" '
+      BEGIN { while ((getline l < bf) > 0) b = b l "\n" }
+      { t = t $0 "\n" }
+      END { exit (index(t, b) > 0 ? 0 : 1) }'; then
+    echo "OK      t3-team block $path"
+    return 0
+  fi
+  echo "FAIL    t3-team block missing or stale $path"
   return 1
 }
 
@@ -90,10 +148,13 @@ if [ "$CHECK_ONLY" -eq 1 ]; then
   done
 
   echo ""
-  echo "=== Doctor: Hardlinks ==="
-  for p in "${RULE_LINKS[@]}"; do
-    check_hardlink "$p" "$TARGET_ROOT/GLOBAL_RULES.md" || CHECK_FAIL=$((CHECK_FAIL + 1))
+  echo "=== Doctor: Rules blocks & Hardlinks ==="
+  BLOCK_TMP="$(mktemp)"
+  write_block_file "$BLOCK_TMP"
+  for p in "${RULE_FILES[@]}"; do
+    check_managed_rules "$p" "$BLOCK_TMP" || CHECK_FAIL=$((CHECK_FAIL + 1))
   done
+  rm -f "$BLOCK_TMP"
   for p in "${SKILL_LINKS[@]}"; do
     check_hardlink "$p" "$TARGET_ROOT/SKILL.md" || CHECK_FAIL=$((CHECK_FAIL + 1))
   done
@@ -177,7 +238,7 @@ echo "=== Step 2: Syncing t3-team rules & skills ==="
 if [ "$SCRIPT_DIR" != "$TARGET_ROOT" ]; then
   echo "Installing package into $TARGET_ROOT ..."
   mkdir -p "$TARGET_ROOT"
-  for item in GLOBAL_RULES.md SKILL.md README.md SETUP_WITH_AI.md deepseek-acp-mcp-proxy.mjs deepseek-mcp-servers.json patch-deepseek-acp.mjs install.ps1 install.sh roles; do
+  for item in T3_RULES.md SKILL.md README.md SETUP_WITH_AI.md deepseek-acp-mcp-proxy.mjs deepseek-mcp-servers.json patch-deepseek-acp.mjs install.ps1 install.sh roles; do
     if [ -e "$SCRIPT_DIR/$item" ]; then
       rm -rf "$TARGET_ROOT/$item"
       cp -R "$SCRIPT_DIR/$item" "$TARGET_ROOT/$item"
@@ -194,20 +255,19 @@ safe_hardlink() {
       echo "OK      (already linked) $link_path"
       return
     fi
-    if ! cmp -s "$link_path" "$target_path"; then
-      local backup="${link_path}.bak.${TIMESTAMP}"
-      cp "$link_path" "$backup"
-      echo "BACKUP  $link_path -> $backup"
-    fi
+    # No backup: t3-team files are versioned in git; stale links are simply replaced.
     rm -f "$link_path"
   fi
   ln "$target_path" "$link_path"
   echo "LINK    $link_path -> $target_path"
 }
 
-for p in "${RULE_LINKS[@]}"; do
-  safe_hardlink "$p" "$TARGET_ROOT/GLOBAL_RULES.md"
+BLOCK_TMP="$(mktemp)"
+write_block_file "$BLOCK_TMP"
+for p in "${RULE_FILES[@]}"; do
+  set_managed_rules "$p" "$BLOCK_TMP"
 done
+rm -f "$BLOCK_TMP"
 for p in "${SKILL_LINKS[@]}"; do
   safe_hardlink "$p" "$TARGET_ROOT/SKILL.md"
 done

@@ -9,7 +9,6 @@ $ErrorActionPreference = "Stop"
 
 $scriptDir = (Resolve-Path -LiteralPath $PSScriptRoot).Path
 $targetRoot = Join-Path $HOME ".agents\t3-team"
-$timestamp = Get-Date -Format "yyyyMMdd-HHmmss"
 $failures = [System.Collections.Generic.List[string]]::new()
 
 function Refresh-SessionPath {
@@ -36,7 +35,7 @@ function Test-CommandOrPaths {
   return $null
 }
 
-$ruleLinks = @(
+$ruleFiles = @(
   (Join-Path $HOME ".claude\CLAUDE.md"),
   (Join-Path $HOME ".codex\AGENTS.md"),
   (Join-Path $HOME ".agents\AGENTS.md"),
@@ -78,6 +77,80 @@ function Test-HardLinkMatch {
   return $false
 }
 
+# --- Managed t3-team block inside each agent's own global rules file ---
+# Agent global prompt files (CLAUDE.md / AGENTS.md / GEMINI.md) are the user's own; we only
+# own the section between the markers below. Everything else in those files is left untouched.
+$BlockBegin = "<!-- t3-team:begin -->"
+$BlockEnd = "<!-- t3-team:end -->"
+$LegacyHeading = "## Multi-agent orchestration (T3 Code only)"
+
+function Get-ManagedBlock {
+  param([Parameter(Mandatory = $true)][string]$SourcePath)
+  $body = [System.IO.File]::ReadAllText($SourcePath).Replace("`r`n", "`n").Trim("`n")
+  return "$BlockBegin`n$body`n$BlockEnd"
+}
+
+function Get-ManagedRulesText {
+  param([string]$Text, [string]$Block)
+  $m = [regex]::Match($Text, [regex]::Escape($BlockBegin) + "[\s\S]*?" + [regex]::Escape($BlockEnd))
+  if ($m.Success) {
+    return $Text.Substring(0, $m.Index) + $Block + $Text.Substring($m.Index + $m.Length)
+  }
+  # Legacy (pre-marker) install: replace only the old orchestration section.
+  $legacy = [regex]::Match($Text, "(?m)^" + [regex]::Escape($LegacyHeading) + "[ \t]*\n[\s\S]*?(?=^## |\z)")
+  if ($legacy.Success) {
+    $tail = $Text.Substring($legacy.Index + $legacy.Length)
+    $sep = if ($tail.Length -gt 0) { "`n`n" } else { "`n" }
+    return $Text.Substring(0, $legacy.Index) + $Block + $sep + $tail
+  }
+  if ($Text.Trim().Length -eq 0) { return $Block + "`n" }
+  return $Text.TrimEnd("`n") + "`n`n" + $Block + "`n"
+}
+
+function Set-ManagedRules {
+  param(
+    [Parameter(Mandatory = $true)][string]$Path,
+    [Parameter(Mandatory = $true)][string]$Block
+  )
+  $parent = Split-Path -Parent $Path
+  if (-not (Test-Path -LiteralPath $parent)) {
+    New-Item -ItemType Directory -Force -Path $parent | Out-Null
+  }
+  $exists = Test-Path -LiteralPath $Path
+  $existing = if ($exists) { [System.IO.File]::ReadAllText($Path) } else { "" }
+  $crlf = $existing.Contains("`r`n")
+  $text = $existing.Replace("`r`n", "`n")
+  $updated = Get-ManagedRulesText -Text $text -Block $Block
+  if ($exists -and $updated -ceq $text) {
+    Write-Host "OK      (t3-team block up to date) $Path"
+    return
+  }
+  if ($crlf) { $updated = $updated.Replace("`n", "`r`n") }
+  # Write to a temp file and move over the original: this also detaches any legacy hardlink.
+  $tmp = "$Path.t3tmp"
+  [System.IO.File]::WriteAllText($tmp, $updated, (New-Object System.Text.UTF8Encoding($false)))
+  Move-Item -LiteralPath $tmp -Destination $Path -Force
+  Write-Host "UPDATE  t3-team block in $Path"
+}
+
+function Test-ManagedRules {
+  param(
+    [Parameter(Mandatory = $true)][string]$Path,
+    [Parameter(Mandatory = $true)][string]$Block
+  )
+  if (-not (Test-Path -LiteralPath $Path)) {
+    Write-Host "FAIL    missing $Path"
+    return $false
+  }
+  $text = [System.IO.File]::ReadAllText($Path).Replace("`r`n", "`n")
+  if ($text.Contains($Block)) {
+    Write-Host "OK      t3-team block $Path"
+    return $true
+  }
+  Write-Host "FAIL    t3-team block missing or stale $Path"
+  return $false
+}
+
 # --- Read-only health check mode (-Check) ---
 if ($Check) {
   $checkFail = 0
@@ -108,11 +181,11 @@ if ($Check) {
   }
 
   Write-Host ""
-  Write-Host "=== Doctor: Hardlinks ==="
-  $globalRulesSrc = Join-Path $targetRoot "GLOBAL_RULES.md"
+  Write-Host "=== Doctor: Rules blocks & Hardlinks ==="
+  $rulesBlock = Get-ManagedBlock -SourcePath (Join-Path $targetRoot "T3_RULES.md")
   $skillSrc = Join-Path $targetRoot "SKILL.md"
-  foreach ($p in $ruleLinks) {
-    if (-not (Test-HardLinkMatch -LinkPath $p -TargetPath $globalRulesSrc)) { $checkFail++ }
+  foreach ($p in $ruleFiles) {
+    if (-not (Test-ManagedRules -Path $p -Block $rulesBlock)) { $checkFail++ }
   }
   foreach ($p in $skillLinks) {
     if (-not (Test-HardLinkMatch -LinkPath $p -TargetPath $skillSrc)) { $checkFail++ }
@@ -204,7 +277,7 @@ if ($scriptDir.TrimEnd('\') -ine $targetRoot.TrimEnd('\')) {
   Write-Host "Installing package into $targetRoot ..."
   New-Item -ItemType Directory -Force -Path $targetRoot | Out-Null
   $items = @(
-    "GLOBAL_RULES.md",
+    "T3_RULES.md",
     "SKILL.md",
     "README.md",
     "SETUP_WITH_AI.md",
@@ -240,20 +313,16 @@ function Set-SafeHardLink {
       Write-Host "OK      (already linked) $LinkPath"
       return
     }
-    if ($existingHash -ne $targetHash) {
-      $backup = "$LinkPath.bak.$timestamp"
-      Copy-Item -LiteralPath $LinkPath -Destination $backup -Force
-      Write-Host "BACKUP  $LinkPath -> $backup"
-    }
+    # No backup: t3-team files are versioned in git; stale links are simply replaced.
     Remove-Item -LiteralPath $LinkPath -Force
   }
   New-Item -ItemType HardLink -Path $LinkPath -Target $TargetPath | Out-Null
   Write-Host "LINK    $LinkPath -> $TargetPath"
 }
 
-$globalRulesSrc = Join-Path $targetRoot "GLOBAL_RULES.md"
+$rulesBlock = Get-ManagedBlock -SourcePath (Join-Path $targetRoot "T3_RULES.md")
 $skillSrc = Join-Path $targetRoot "SKILL.md"
-foreach ($p in $ruleLinks) { Set-SafeHardLink -LinkPath $p -TargetPath $globalRulesSrc }
+foreach ($p in $ruleFiles) { Set-ManagedRules -Path $p -Block $rulesBlock }
 foreach ($p in $skillLinks) { Set-SafeHardLink -LinkPath $p -TargetPath $skillSrc }
 
 # 3. Install git post-merge hook so `git pull` never silently leaves broken hardlinks

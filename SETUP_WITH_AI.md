@@ -7,7 +7,7 @@
 ## Phase 1: Install Required CLIs & Hardlinks
 
 1. Check whether this repo is already at `~/.agents/t3-team`.
-2. Run the bundled installer (it checks Node.js `>= 22.19.0`, installs any missing CLIs: `claude`, `@openai/codex`, `agy`, `@deepseek-ai/dsh`, `deepseek-acp`, idempotently patches the upstream `deepseek-acp/lib/config/options.js` `category: 'model'` -> `'thought_level'` bug, copies files to `~/.agents/t3-team`, installs a `post-merge` git hook, and creates all 8 hardlinks):
+2. Run the bundled installer (it checks Node.js `>= 22.19.0`, installs any missing CLIs: `claude`, `@openai/codex`, `agy`, `@deepseek-ai/dsh`, `deepseek-acp`, idempotently patches the upstream `deepseek-acp/lib/config/options.js` `category: 'model'` -> `'thought_level'` bug, copies files to `~/.agents/t3-team`, installs a `post-merge` git hook, injects the `t3-team` block (between `<!-- t3-team:begin/end -->` markers) into the 4 agent global rules files without touching the rest of them, and creates 4 `SKILL.md` hardlinks):
    - **Windows (PowerShell)**:
      ```powershell
      powershell -ExecutionPolicy Bypass -File "$HOME\.agents\t3-team\install.ps1" -ConfigureT3
@@ -16,7 +16,7 @@
      ```bash
      chmod +x "$HOME/.agents/t3-team/install.sh" && "$HOME/.agents/t3-team/install.sh" --configure-t3
      ```
-3. Run the built-in doctor to verify CLIs, hardlinks, `deepseek-acp` patch, T3 settings, and search MCP reachability:
+3. Run the built-in doctor to verify CLIs, rules blocks, hardlinks, `deepseek-acp` patch, T3 settings, and search MCP reachability:
    - Windows: `powershell -ExecutionPolicy Bypass -File "$HOME\.agents\t3-team\install.ps1" -Check`
    - macOS / Linux: `"$HOME/.agents/t3-team/install.sh" --check`
 4. If `node` is missing or `< 22.19.0`, help the user upgrade Node.js first (`deepseek-acp` requires `>= 22.19.0`) and re-run the installer. If `deepseek-acp` lives in a non-standard path, note `DEEPSEEK_ACP_BIN` overrides auto-discovery (the proxy already checks `npm root -g` automatically).
@@ -104,7 +104,8 @@ Only if the user also uses standalone `dsh` / `dsh-tui` outside T3 Code:
    - **DeepSeek Harness** (`acpRegistry_deepseek_harness`)
 2. Inside a T3 Code thread, run `orchestrator_capabilities` and verify:
    - All 4 `providerInstanceId` values match `~/.agents/t3-team/SKILL.md`.
-   - Target models (`deepseek-flash`, `gpt-6.2-sol`, `gemini-4-neon`, `claude-opus-5-5`) and `target.options` are accepted on this machine. If model IDs differ on the new machine, update `~/.agents/t3-team/SKILL.md` (hardlinks propagate automatically).
+   - Every `model` / `target.options` in the `SKILL.md` role table, plus the `@designer` fallback model in "Cross-Driver Fallback", is accepted on this machine. If model IDs differ on the new machine, update `~/.agents/t3-team/SKILL.md` (hardlinks propagate automatically).
+   - *(Optional)* If the user has several accounts of one provider (e.g. a second Antigravity login), confirm each shows up as its own instance with `canRunChildTask: true`; "Same-Driver Failover" in `SKILL.md` rotates between them automatically.
 3. Run a minimal read-only smoke test on `@explorer` (e.g., ask it to confirm which external search MCP tools are mounted) to verify `deepseek-acp-mcp-proxy.mjs` + `deepseek-mcp-servers.json` start cleanly with zero errors.
 
 ---
@@ -124,7 +125,7 @@ If the user has local MCP servers (e.g., project tooling, database, editor bridg
 
 Report back to the user with:
 - [ ] Node.js version & all 5 CLIs (`claude`, `codex`, `agy`, `dsh`, `deepseek-acp`) status
-- [ ] All 8 hardlinks verified intact
+- [ ] 4 rules blocks present in the agents' global rules files and 4 `SKILL.md` hardlinks verified intact
 - [ ] T3 Code `acpRegistry_deepseek_harness` pointing to `deepseek-acp-mcp-proxy.mjs`
 - [ ] DSH credentials & env vars verified (`DEEPSEEK_API_KEY` via `deepseek-acp --setup` or T3 env, plus `DEEPSEEK_BASE_URL` if using a custom endpoint)
 - [ ] Search MCPs (`context7`, `deepwiki`, `gh_grep`, `exa`) verified reachable / customized
