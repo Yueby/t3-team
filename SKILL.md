@@ -83,7 +83,7 @@ Only the roles listed here may leave their driver, and only after every instance
 
 ## How to Work
 
-- Default to handling ordinary work directly; delegate when cross-provider specialization, external MCP tools, or parallel execution clearly pays off. When same-provider, same-model delegation suffices without extra `target.options` or `worktree` isolation, prefer native subagents.
+- Delegate non-trivial work; do small, clear changes, known-file reads, and facts already in context directly. Decide before the first edit of each implementation request: if it is bounded multi-file or mechanical work, brief `@fixer` instead of starting to edit. When same-provider, same-model delegation suffices without extra `target.options` or `worktree` isolation, prefer native subagents.
 - Value productivity: prefer a working result now over an endless plan; build in passes and stop once the request is met (no perfection loops).
 - Split independent work into parallel `delegate_task` calls (`mode: "async"`). Respect dependencies.
 - Never poll `task_status` in a loop — follow the `next` guidance returned by `delegate_task` and end your turn to wait for async completion.
