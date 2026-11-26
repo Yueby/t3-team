@@ -108,6 +108,7 @@ Validation: exact command(s) to run (only these; do not broaden)
 Output: follow the role's output format; return conclusions and evidence paths, not large file dumps
 ```
 
+- Always set `delegate_task.title` to `@<role>: <short task description>` (e.g. `@fixer: migrate motion namespace`, `@oracle: review sync offset fix`, `@designer: redesign SyncSection`, `@explorer: audit SPlayer-Next playlist loading`) so child threads are recognizable at a glance. Write the description in the user's language.
 - Always populate `Project constraints` from the active project's rule files rather than assuming the child provider loads or traverses all rule files automatically.
 - When the user dictates work for a specialist, copy their message verbatim into `<user_request>` — never summarize, reorder, or soften it — then add your context below. If they conflict, the user's words win; flag the conflict.
 - Reference paths and line ranges instead of pasting full file contents.
