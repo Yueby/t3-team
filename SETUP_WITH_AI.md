@@ -81,7 +81,7 @@ Default read-only search MCPs mounted on `@explorer`:
 - `exa` (`https://mcp.exa.ai/mcp`) — general web search & URL fetch
 
 **Critical `deepseek-acp` behavior**: `deepseek-acp` sets `failOnStartupError: true` on every mounted MCP server. If **any single endpoint** in `deepseek-mcp-servers.json` is unreachable or blocked on this machine's network, `@explorer` sessions will fail at `session/new`.
-- Check reachability of the 4 URLs on this machine using `node ~/.agents/t3-team/patch-deepseek-acp.mjs --check-mcp` (or `install.ps1 -Check` / `install.sh --check`).
+- Check reachability of the 4 URLs on this machine using `node ~/.agents/t3-team/setup-helper.mjs --check-mcp` (or `install.ps1 -Check` / `install.sh --check`).
 - If any endpoint is unreachable or the user prefers machine-local overrides / private API-key search MCPs (e.g., Tavily, Brave, SearXNG), put them in the **git-ignored** `~/.agents/t3-team/deepseek-mcp-servers.local.json` (merges by `name` over `deepseek-mcp-servers.json`, supports `"disabled": true` to turn off a base entry without touching git-tracked files). Supported `deepseek-acp` entry schemas:
   - **Streamable HTTP**: `{ "type": "http", "name": "...", "url": "https://...", "headers": [{ "name": "...", "value": "..." }] }`
   - **Stdio** (omit `type`): `{ "name": "...", "command": "node", "args": ["..."], "env": [{ "name": "...", "value": "..." }] }`

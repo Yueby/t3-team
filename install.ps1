@@ -202,7 +202,7 @@ if ($Check) {
 
   Write-Host ""
   Write-Host "=== Doctor: deepseek-acp patch, T3 settings & search MCPs ==="
-  $patchHelper = Join-Path $targetRoot "patch-deepseek-acp.mjs"
+  $patchHelper = Join-Path $targetRoot "setup-helper.mjs"
   if ($nodeCmd -and (Test-Path -LiteralPath $patchHelper)) {
     & node $patchHelper --check
     if ($LASTEXITCODE -ne 0) { $checkFail++ }
@@ -283,7 +283,7 @@ if ($scriptDir.TrimEnd('\') -ine $targetRoot.TrimEnd('\')) {
     "SETUP_WITH_AI.md",
     "deepseek-acp-mcp-proxy.mjs",
     "deepseek-mcp-servers.json",
-    "patch-deepseek-acp.mjs",
+    "setup-helper.mjs",
     "install.ps1",
     "install.sh",
     "roles"
@@ -336,13 +336,13 @@ if (Test-Path -LiteralPath (Join-Path $targetRoot ".git")) {
 }
 
 # 4. Patch upstream deepseek-acp options.js bug (reasoning category: model -> thought_level)
-$patchHelper = Join-Path $targetRoot "patch-deepseek-acp.mjs"
+$patchHelper = Join-Path $targetRoot "setup-helper.mjs"
 if (-not $SkipInstall -and (Test-Path -LiteralPath $patchHelper) -and (Get-Command node -ErrorAction SilentlyContinue)) {
   Write-Host ""
   Write-Host "=== Step 3: Patching deepseek-acp upstream bug ==="
   & node $patchHelper
   if ($LASTEXITCODE -ne 0) {
-    $failures.Add("patch-deepseek-acp") | Out-Null
+    $failures.Add("setup-helper") | Out-Null
   }
 }
 

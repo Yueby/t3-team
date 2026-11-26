@@ -169,12 +169,12 @@ if [ "$CHECK_ONLY" -eq 1 ]; then
 
   echo ""
   echo "=== Doctor: deepseek-acp patch, T3 settings & search MCPs ==="
-  if command -v node >/dev/null 2>&1 && [ -f "$TARGET_ROOT/patch-deepseek-acp.mjs" ]; then
-    node "$TARGET_ROOT/patch-deepseek-acp.mjs" --check || CHECK_FAIL=$((CHECK_FAIL + 1))
-    node "$TARGET_ROOT/patch-deepseek-acp.mjs" --check-t3 || CHECK_FAIL=$((CHECK_FAIL + 1))
-    node "$TARGET_ROOT/patch-deepseek-acp.mjs" --check-mcp || CHECK_FAIL=$((CHECK_FAIL + 1))
+  if command -v node >/dev/null 2>&1 && [ -f "$TARGET_ROOT/setup-helper.mjs" ]; then
+    node "$TARGET_ROOT/setup-helper.mjs" --check || CHECK_FAIL=$((CHECK_FAIL + 1))
+    node "$TARGET_ROOT/setup-helper.mjs" --check-t3 || CHECK_FAIL=$((CHECK_FAIL + 1))
+    node "$TARGET_ROOT/setup-helper.mjs" --check-mcp || CHECK_FAIL=$((CHECK_FAIL + 1))
   else
-    echo "FAIL    cannot run $TARGET_ROOT/patch-deepseek-acp.mjs"
+    echo "FAIL    cannot run $TARGET_ROOT/setup-helper.mjs"
     CHECK_FAIL=$((CHECK_FAIL + 1))
   fi
 
@@ -238,7 +238,7 @@ echo "=== Step 2: Syncing t3-team rules & skills ==="
 if [ "$SCRIPT_DIR" != "$TARGET_ROOT" ]; then
   echo "Installing package into $TARGET_ROOT ..."
   mkdir -p "$TARGET_ROOT"
-  for item in T3_RULES.md SKILL.md README.md SETUP_WITH_AI.md deepseek-acp-mcp-proxy.mjs deepseek-mcp-servers.json patch-deepseek-acp.mjs install.ps1 install.sh roles; do
+  for item in T3_RULES.md SKILL.md README.md SETUP_WITH_AI.md deepseek-acp-mcp-proxy.mjs deepseek-mcp-servers.json setup-helper.mjs install.ps1 install.sh roles; do
     if [ -e "$SCRIPT_DIR/$item" ]; then
       rm -rf "$TARGET_ROOT/$item"
       cp -R "$SCRIPT_DIR/$item" "$TARGET_ROOT/$item"
@@ -283,16 +283,16 @@ EOF
   echo "OK      git post-merge hook installed ($TARGET_ROOT/.git/hooks/post-merge)"
 fi
 
-if [ "$SKIP_INSTALL" -eq 0 ] && [ -f "$TARGET_ROOT/patch-deepseek-acp.mjs" ] && command -v node >/dev/null 2>&1; then
+if [ "$SKIP_INSTALL" -eq 0 ] && [ -f "$TARGET_ROOT/setup-helper.mjs" ] && command -v node >/dev/null 2>&1; then
   echo ""
   echo "=== Step 3: Patching deepseek-acp upstream bug ==="
-  node "$TARGET_ROOT/patch-deepseek-acp.mjs" || INSTALL_FAILURES+=("patch-deepseek-acp")
+  node "$TARGET_ROOT/setup-helper.mjs" || INSTALL_FAILURES+=("setup-helper")
 fi
 
-if [ "$CONFIGURE_T3" -eq 1 ] && [ -f "$TARGET_ROOT/patch-deepseek-acp.mjs" ] && command -v node >/dev/null 2>&1; then
+if [ "$CONFIGURE_T3" -eq 1 ] && [ -f "$TARGET_ROOT/setup-helper.mjs" ] && command -v node >/dev/null 2>&1; then
   echo ""
   echo "=== Step 4: Configuring T3 Code settings.json ==="
-  node "$TARGET_ROOT/patch-deepseek-acp.mjs" --configure-t3 || INSTALL_FAILURES+=("configure-t3")
+  node "$TARGET_ROOT/setup-helper.mjs" --configure-t3 || INSTALL_FAILURES+=("configure-t3")
 fi
 
 NODE_PATH="$(command -v node || echo node)"

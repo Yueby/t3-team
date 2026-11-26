@@ -1,3 +1,9 @@
+// Cross-platform helper called by install.ps1 / install.sh. Modes:
+//   (no flag)       patch upstream deepseek-acp options.js (--check = read-only)
+//   --check-mcp     handshake the search MCPs from deepseek-mcp-servers.json
+//   --check-t3      read-only check of T3 Code settings.json (DeepSeek Harness proxy, Pi launchArgs)
+//   --configure-t3  write those T3 Code settings (backs up settings.json first)
+// It edits only deepseek-acp and T3 Code's settings.json; it never modifies Pi itself.
 import { spawnSync } from 'node:child_process'
 import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
@@ -48,7 +54,7 @@ function handlePatch({ checkOnly }) {
 
   if (checkOnly) {
     console.error(
-      `WARN    deepseek-acp options.js still has category:'model' bug (${optionsPath}) — run install script or node patch-deepseek-acp.mjs`,
+      `WARN    deepseek-acp options.js still has category:'model' bug (${optionsPath}) — run install script or node setup-helper.mjs`,
     )
     return 2
   }
