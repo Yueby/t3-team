@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process'
 import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -127,6 +128,20 @@ function getT3SettingsPath() {
   return join(homedir(), '.t3', 'userdata', 'settings.json')
 }
 
+// Pi is only used as a headless child (@designer cross-driver fallback), so T3 Code must launch it
+// without extensions / MCP / skills / global+project context files (Pi's own ~/.pi/agent/AGENTS.md
+// would otherwise tell the child to delegate to subagents that no longer exist).
+const PI_REQUIRED_FLAGS = ['--no-extensions', '--no-mcp', '--no-skills', '--no-context-files']
+
+function splitArgs(value) {
+  return typeof value === 'string' ? value.split(/\s+/).filter(Boolean) : []
+}
+
+function hasPiBinary() {
+  const probe = process.platform === 'win32' ? 'where' : 'which'
+  return spawnSync(probe, ['pi'], { stdio: 'ignore' }).status === 0
+}
+
 function handleConfigureT3({ checkOnly }) {
   const settingsPath = getT3SettingsPath()
   const proxyPath = join(__dirname, 'deepseek-acp-mcp-proxy.mjs')
@@ -195,6 +210,25 @@ function handleConfigureT3({ checkOnly }) {
       )
       status = status || 2
     }
+
+    // Pi (optional @designer fallback): must be launched plugin-free
+    const piInst = data?.providerInstances?.pi
+    if (!piInst) {
+      console.log(
+        'NOTE    T3 Code has no Pi instance (optional @designer fallback); add Pi in T3 Code settings, then re-run with --configure-t3',
+      )
+    } else {
+      const piTokens = splitArgs(piInst?.config?.launchArgs)
+      const missing = PI_REQUIRED_FLAGS.filter((f) => !piTokens.includes(f))
+      if (missing.length === 0) {
+        console.log(`OK      T3 Code Pi launchArgs are plugin-free (${piTokens.join(' ')})`)
+      } else {
+        console.error(
+          `WARN    T3 Code Pi launchArgs missing ${missing.join(' ')} — re-run install with -ConfigureT3 / --configure-t3`,
+        )
+        status = status || 2
+      }
+    }
     return status
   }
 
@@ -220,6 +254,25 @@ function handleConfigureT3({ checkOnly }) {
       commandArgs: [proxyPath],
       source: 'local',
     },
+  }
+
+  // Pi: keep any user-added launch args, only append the missing plugin-free flags.
+  const piPrev = data.providerInstances.pi
+  if (piPrev || hasPiBinary()) {
+    const prevPi = piPrev || {}
+    const prevConfig = prevPi.config && typeof prevPi.config === 'object' ? prevPi.config : {}
+    const tokens = splitArgs(prevConfig.launchArgs)
+    for (const flag of PI_REQUIRED_FLAGS) if (!tokens.includes(flag)) tokens.push(flag)
+    data.providerInstances.pi = {
+      ...prevPi,
+      driver: prevPi.driver || 'pi',
+      displayName: prevPi.displayName || 'Pi',
+      enabled: prevPi.enabled ?? true,
+      config: { ...prevConfig, launchArgs: tokens.join(' ') },
+    }
+    console.log(`UPDATED T3 Code Pi launchArgs: ${tokens.join(' ')}`)
+  } else {
+    console.log('NOTE    pi CLI not found; skipped Pi launchArgs (install Pi, then re-run --configure-t3)')
   }
 
   writeFileSync(settingsPath, JSON.stringify(data, null, 2) + '\n', 'utf8')

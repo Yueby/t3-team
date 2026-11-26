@@ -95,6 +95,23 @@ Only if the user also uses standalone `dsh` / `dsh-tui` outside T3 Code:
 
 ---
 
+### 2.5 Optional: Pi as the `@designer` Cross-Driver Fallback
+
+`SKILL.md` ("Cross-Driver Fallback") sends `@designer` to `pi` / `gpt-load-gemini/gemini-4-neon` only after every Antigravity instance failed with quota / rate-limit / auth errors. Skip this section if the user does not use Pi.
+
+1. **Pi CLI** (`pi`) must be installed (the installer does not install it) and have a model provider that exposes `gemini-4-neon` as `gpt-load-gemini/gemini-4-neon` in `~/.pi/agent/models.json`. That file holds API keys and is machine-local: ask the user for it or have them configure it; **never** commit it or copy keys into `~/.agents/t3-team/`.
+2. In T3 Code, add / enable the **Pi** provider instance (`providerInstanceId: pi`).
+3. **Launch plugin-free.** In T3 Code Pi is only a headless child, so it must start without extensions, MCP servers, skills and context files. Pi's own `~/.pi/agent/AGENTS.md` would otherwise tell the child to delegate UI work to a `designer` subagent that no longer exists, contradicting the role rule "do not start subagents". The installer does this for you:
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File "$HOME\.agents\t3-team\install.ps1" -ConfigureT3
+   ```
+   (macOS / Linux: `install.sh --configure-t3`.) It sets `providerInstances.pi.config.launchArgs` to:
+   ```text
+   --no-extensions --no-mcp --no-skills --no-context-files
+   ```
+   Extra args the user already has (e.g. `--approve`) are kept; only missing flags are appended. If no `pi` instance exists in `settings.json` it is created only when the `pi` CLI is on `PATH`; otherwise the step prints a NOTE and you re-run it after adding Pi. `-Check` / `--check` reports `OK` / `WARN` for these args and a plain `NOTE` when Pi is not configured.
+4. This only affects Pi sessions started by T3 Code; the user's own terminal `pi` keeps all its plugins. T3 Code still injects its own `mcp__t3-code__*` tools into every child session — that is expected and not a Pi plugin. Restart T3 Code (or start a new thread) so new Pi sessions pick up the args.
+
 ## Phase 3: Provider Logins & Live Verification in T3 Code
 
 1. Ask the user to sign in and enable all 4 providers in T3 Code (restart T3 Code after editing `settings.json`):
@@ -107,6 +124,7 @@ Only if the user also uses standalone `dsh` / `dsh-tui` outside T3 Code:
    - Every `model` / `target.options` in the `SKILL.md` role table, plus the `@designer` fallback model in "Cross-Driver Fallback", is accepted on this machine. If model IDs differ on the new machine, update `~/.agents/t3-team/SKILL.md` (hardlinks propagate automatically).
    - *(Optional)* If the user has several accounts of one provider (e.g. a second Antigravity login), confirm each shows up as its own instance with `canRunChildTask: true`; "Same-Driver Failover" in `SKILL.md` rotates between them automatically.
 3. Run a minimal read-only smoke test on `@explorer` (e.g., ask it to confirm which external search MCP tools are mounted) to verify `deepseek-acp-mcp-proxy.mjs` + `deepseek-mcp-servers.json` start cleanly with zero errors.
+4. *(If Pi is used, see 2.5)* `orchestrator_capabilities` with `search: "neon"` should list `pi` with `canRunChildTask: true` and `gpt-load-gemini/gemini-4-neon`. Then delegate a read-only task to `pi` asking it to list its available tools: only `read, bash, powershell, edit, write` plus T3's own `mcp__t3-code__*` tools may appear — no Pi extension / MCP tools.
 
 ---
 
@@ -127,6 +145,7 @@ Report back to the user with:
 - [ ] Node.js version & all 5 CLIs (`claude`, `codex`, `agy`, `dsh`, `deepseek-acp`) status
 - [ ] 4 rules blocks present in the agents' global rules files and 4 `SKILL.md` hardlinks verified intact
 - [ ] T3 Code `acpRegistry_deepseek_harness` pointing to `deepseek-acp-mcp-proxy.mjs`
+- [ ] *(If Pi is used)* T3 Code `pi` instance has plugin-free `launchArgs` (`--no-extensions --no-mcp --no-skills --no-context-files`) and `gpt-load-gemini/gemini-4-neon` is available
 - [ ] DSH credentials & env vars verified (`DEEPSEEK_API_KEY` via `deepseek-acp --setup` or T3 env, plus `DEEPSEEK_BASE_URL` if using a custom endpoint)
 - [ ] Search MCPs (`context7`, `deepwiki`, `gh_grep`, `exa`) verified reachable / customized
 - [ ] Any remaining interactive steps (e.g., T3 Code restart, provider sign-in, API keys)

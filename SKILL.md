@@ -71,6 +71,7 @@ Only the roles listed here may leave their driver, and only after every instance
 - If the fallback instance is also unusable (`canRunChildTask: false`, `constraints` non-empty, or it fails with an account failure), stop and report to the user; do not chain further.
 - Not sticky across threads: a new thread starts from the primary again. Within a thread, once Antigravity was exhausted, keep using the fallback for later `@designer` delegations until the user says the quota is back or a new thread begins.
 - Reporting: add one line to the final summary such as `designer: antigravity exhausted → fell back to pi (gpt-load-gemini/gemini-4-neon)`.
+- T3 Code launches `pi` plugin-free (`launchArgs`: `--no-extensions --no-mcp --no-skills --no-context-files`), so the child has only built-in `read/bash/edit/write` tools plus T3's own `mcp__t3-code__*`; it has no web search, subagents or Pi `AGENTS.md`. Put all needed constraints in the brief, not in Pi-side config.
 - The Pi model id is not in the default `orchestrator_capabilities` list (it is truncated); confirm it with `orchestrator_capabilities` `search: "neon"` before dispatching. Pi's `thinking` accepts only `low|medium|high` (no `xhigh`), so cap it at `high`. If the id differs, pick the closest Gemini 4 Neon entry on `pi` and state the substitution in the summary.
 
 ## Routing

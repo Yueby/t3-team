@@ -35,6 +35,7 @@ Defined in `SKILL.md` ("Same-Driver Failover" and "Cross-Driver Fallback"):
 
 - **Same-driver multi-account rotation**: when a role's provider account fails (quota, rate limit, auth expired, session failed to start, repeated network errors), the orchestrator switches to another logged-in instance of the **same** provider (e.g. `antigravity` -> `antigravity_2`). The pool is derived at runtime from `orchestrator_capabilities` (same `driverKind`, `canRunChildTask: true`, no `constraints`); no extra instance names are hardcoded. To add an account, add and sign in to another instance of that provider in T3 Code settings.
 - **Cross-driver fallback (explicit list only)**: `@designer` falls back to `pi` / `gpt-load-gemini/gemini-4-neon` (`thinking: high`) only after all Antigravity instances failed with quota / rate-limit / auth errors. Other roles never switch provider automatically; they report to the user.
+- **Pi runs plugin-free**: `install.ps1 -ConfigureT3` / `install.sh --configure-t3` sets T3 Code's `pi` instance `launchArgs` to `--no-extensions --no-mcp --no-skills --no-context-files` (keeps any extra args you already have), so the headless fallback child ignores Pi's own plugins, MCP servers, skills and global `AGENTS.md`. Terminal `pi` is unaffected. Pi itself and its `gpt-load-gemini` model provider (`~/.pi/agent/models.json`) are machine-local; see `SETUP_WITH_AI.md` §2.5.
 - Every switch is reported in one line in the final summary. Rotation state is not persisted across threads.
 
 ## Install on a New Machine
