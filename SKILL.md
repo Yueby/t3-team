@@ -65,12 +65,13 @@ Only the roles listed here may leave their driver, and only after every instance
 
 | Role | Fallback `providerInstanceId` | `model` | `target.options` |
 |---|---|---|---|
-| `@designer` | `claudeAgent` | `claude-sonnet-5-5` | `{"effort":"high"}` |
+| `@designer` | `pi` | `gpt-load-gemini/gemini-4-neon` | `{"thinking":"high"}` |
 
 - Keep the role's `role`, `isolation`, and role prompt file (`designer.md`) unchanged; only provider, model, and options change. Apply the same "Retry safety" check for partial edits before dispatching.
 - If the fallback instance is also unusable (`canRunChildTask: false`, `constraints` non-empty, or it fails with an account failure), stop and report to the user; do not chain further.
 - Not sticky across threads: a new thread starts from the primary again. Within a thread, once Antigravity was exhausted, keep using the fallback for later `@designer` delegations until the user says the quota is back or a new thread begins.
-- Reporting: add one line to the final summary such as `designer: antigravity exhausted → fell back to claudeAgent (claude-sonnet-5-5)`.
+- Reporting: add one line to the final summary such as `designer: antigravity exhausted → fell back to pi (gpt-load-gemini/gemini-4-neon)`.
+- The Pi model id is not in the default `orchestrator_capabilities` list (it is truncated); confirm it with `orchestrator_capabilities` `search: "neon"` before dispatching. Pi's `thinking` accepts only `low|medium|high` (no `xhigh`), so cap it at `high`. If the id differs, pick the closest Gemini 4 Neon entry on `pi` and state the substitution in the summary.
 
 ## Routing
 
