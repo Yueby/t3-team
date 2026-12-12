@@ -26,11 +26,12 @@ Call `orchestrator_capabilities` once per thread before your first `delegate_tas
 | Role | `delegate_task.role` | `providerInstanceId` | `model` | `target.options` | `isolation` | Role prompt file |
 |---|---|---|---|---|---|---|
 | `@explorer` | `research` | `acpRegistry_deepseek_harness` | `deepseek-flash` | `{"reasoning":"low","sandbox":"read-only"}` | `shared` | `~/.agents/t3-team/roles/explorer.md` |
-| `@fixer` | `implementation` | `codex` | `gpt-6.2-sol` | `{"reasoningEffort":"medium","serviceTier":"default"}` | `shared` (parallel writers: `worktree`) | `~/.agents/t3-team/roles/fixer.md` |
+| `@fixer` | `implementation` | `codex` | `gpt-6.3-astra` | `{"reasoningEffort":"medium","serviceTier":"priority"}` | `shared` (parallel writers: `worktree`) | `~/.agents/t3-team/roles/fixer.md` |
 | `@designer` | `design` | `antigravity` | `gemini-4-neon` | `{"thought_level":"high"}` | `shared` (parallel writers: `worktree`) | `~/.agents/t3-team/roles/designer.md` |
 | `@oracle` | `review` | `claudeAgent` | `claude-opus-5-5` | `{"effort":"high"}` | `shared` (read-only) | `~/.agents/t3-team/roles/oracle.md` |
 
 - Because `delegate_task` starts a child with **only `task`** (no parent history, no pre-saved role prompt), read the role's prompt file (`~/.agents/t3-team/roles/<role>.md`) and prepend its role instructions at the top of `task`, followed by the structured task brief.
+- `@fixer` runs `gpt-6.3-astra` with `serviceTier: priority` (Codex fast mode). Priority is not charged extra until 2027-01-01; on or after that date use `serviceTier: default` unless the user says otherwise. `gpt-6.2-sol` (`reasoningEffort: medium`) is the proven fallback if astra misbehaves on bounded edits (it tends to over-orchestrate small tasks, so keep briefs goal-first with explicit scope).
 - When the user explicitly names a role with `@explorer` / `@fixer` / `@designer` / `@oracle`, treat it as a direct instruction to delegate that part of the work to that role.
 - If the user asks for a different thinking level or model for a specific run, override `target.model` / `target.options` accordingly.
 - The `providerInstanceId` in the table is the role's **primary** instance. The user may have logged in several accounts of the same provider (e.g. `antigravity`, `antigravity_2`, ...); see "Same-Driver Failover".
