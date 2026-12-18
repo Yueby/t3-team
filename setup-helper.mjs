@@ -134,10 +134,13 @@ function getT3SettingsPath() {
   return join(homedir(), '.t3', 'userdata', 'settings.json')
 }
 
-// Pi is only used as a headless child (@designer cross-driver fallback), so T3 Code must launch it
-// without extensions / MCP / skills / global+project context files (Pi's own ~/.pi/agent/AGENTS.md
-// would otherwise tell the child to delegate to subagents that no longer exist).
-const PI_REQUIRED_FLAGS = ['--no-extensions', '--no-mcp', '--no-skills', '--no-context-files']
+// In T3 Code, Pi can serve both as a top-level orchestrator and as a cross-driver fallback child
+// (@fixer/@designer/@oracle). Launch it with --no-extensions so terminal Pi plugins (e.g.
+// pi-subagents, interactive TUI extensions) do not collide with T3 Code, while keeping MCP servers,
+// skills (~/.agents/skills/t3-team/SKILL.md), and context files (project AGENTS.md +
+// ~/.pi/agent/AGENTS.md) enabled.
+const PI_REQUIRED_FLAGS = ['--no-extensions']
+const PI_OBSOLETE_FLAGS = ['--no-mcp', '--no-skills', '--no-context-files']
 
 function splitArgs(value) {
   return typeof value === 'string' ? value.split(/\s+/).filter(Boolean) : []
@@ -217,20 +220,24 @@ function handleConfigureT3({ checkOnly }) {
       status = status || 2
     }
 
-    // Pi (optional @designer fallback): must be launched plugin-free
+    // Pi (optional orchestrator / cross-driver fallback): disable Pi extensions, keep MCP, skills & context files
     const piInst = data?.providerInstances?.pi
     if (!piInst) {
       console.log(
-        'NOTE    T3 Code has no Pi instance (optional @designer fallback); add Pi in T3 Code settings, then re-run with --configure-t3',
+        'NOTE    T3 Code has no Pi instance (optional Gemini orchestrator / cross-driver fallback); add Pi in T3 Code settings, then re-run with --configure-t3',
       )
     } else {
       const piTokens = splitArgs(piInst?.config?.launchArgs)
       const missing = PI_REQUIRED_FLAGS.filter((f) => !piTokens.includes(f))
-      if (missing.length === 0) {
-        console.log(`OK      T3 Code Pi launchArgs are plugin-free (${piTokens.join(' ')})`)
+      const obsolete = PI_OBSOLETE_FLAGS.filter((f) => piTokens.includes(f))
+      if (missing.length === 0 && obsolete.length === 0) {
+        console.log(`OK      T3 Code Pi launchArgs (${piTokens.join(' ')})`)
       } else {
+        const problems = []
+        if (missing.length > 0) problems.push(`missing ${missing.join(' ')}`)
+        if (obsolete.length > 0) problems.push(`remove obsolete ${obsolete.join(' ')}`)
         console.error(
-          `WARN    T3 Code Pi launchArgs missing ${missing.join(' ')} — re-run install with -ConfigureT3 / --configure-t3`,
+          `WARN    T3 Code Pi launchArgs (${problems.join('; ')}) — re-run install with -ConfigureT3 / --configure-t3`,
         )
         status = status || 2
       }
@@ -262,12 +269,12 @@ function handleConfigureT3({ checkOnly }) {
     },
   }
 
-  // Pi: keep any user-added launch args, only append the missing plugin-free flags.
+  // Pi: keep any user-added launch args, drop obsolete --no-mcp/--no-skills/--no-context-files, ensure --no-extensions.
   const piPrev = data.providerInstances.pi
   if (piPrev || hasPiBinary()) {
     const prevPi = piPrev || {}
     const prevConfig = prevPi.config && typeof prevPi.config === 'object' ? prevPi.config : {}
-    const tokens = splitArgs(prevConfig.launchArgs)
+    const tokens = splitArgs(prevConfig.launchArgs).filter((t) => !PI_OBSOLETE_FLAGS.includes(t))
     for (const flag of PI_REQUIRED_FLAGS) if (!tokens.includes(flag)) tokens.push(flag)
     data.providerInstances.pi = {
       ...prevPi,

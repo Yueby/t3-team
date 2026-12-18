@@ -19,18 +19,27 @@ export PATH="$HOME/.local/bin:$PATH"
 INSTALL_FAILURES=()
 
 RULE_FILES=(
-  "$HOME/.claude/CLAUDE.md"
   "$HOME/.codex/AGENTS.md"
   "$HOME/.agents/AGENTS.md"
   "$HOME/.gemini/GEMINI.md"
 )
+CLAUDE_RULE_FILE="$HOME/.claude/CLAUDE.md"
+PI_RULE_FILE="$HOME/.pi/agent/AGENTS.md"
 
 SKILL_LINKS=(
-  "$HOME/.claude/skills/t3-team/SKILL.md"
   "$HOME/.codex/skills/t3-team/SKILL.md"
   "$HOME/.agents/skills/t3-team/SKILL.md"
   "$HOME/.gemini/config/skills/t3-team/SKILL.md"
 )
+CLAUDE_SKILL_LINK="$HOME/.claude/skills/t3-team/SKILL.md"
+
+has_claude() {
+  find_tool "claude" "$HOME/.local/bin/claude" >/dev/null 2>&1 || [ -d "$HOME/.claude" ]
+}
+
+has_pi() {
+  find_tool "pi" >/dev/null 2>&1 || [ -d "$HOME/.pi/agent" ]
+}
 
 find_tool() {
   local cmd="$1"
@@ -132,8 +141,13 @@ if [ "$CHECK_ONLY" -eq 1 ]; then
     CHECK_FAIL=$((CHECK_FAIL + 1))
   fi
 
+  if found="$(find_tool "claude" "$HOME/.local/bin/claude")"; then
+    echo "OK      Claude Code (claude) ($found)"
+  else
+    echo "NOTE    optional Claude Code (claude) not installed"
+  fi
+
   for spec in \
-    "Claude Code (claude)|claude|$HOME/.local/bin/claude" \
     "Codex (@openai/codex)|codex|" \
     "Antigravity CLI (agy)|agy|$HOME/.local/bin/agy" \
     "DeepSeek Harness (@deepseek-ai/dsh)|dsh|" \
@@ -154,10 +168,21 @@ if [ "$CHECK_ONLY" -eq 1 ]; then
   for p in "${RULE_FILES[@]}"; do
     check_managed_rules "$p" "$BLOCK_TMP" || CHECK_FAIL=$((CHECK_FAIL + 1))
   done
-  rm -f "$BLOCK_TMP"
   for p in "${SKILL_LINKS[@]}"; do
     check_hardlink "$p" "$TARGET_ROOT/SKILL.md" || CHECK_FAIL=$((CHECK_FAIL + 1))
   done
+  if has_claude; then
+    check_managed_rules "$CLAUDE_RULE_FILE" "$BLOCK_TMP" || CHECK_FAIL=$((CHECK_FAIL + 1))
+    check_hardlink "$CLAUDE_SKILL_LINK" "$TARGET_ROOT/SKILL.md" || CHECK_FAIL=$((CHECK_FAIL + 1))
+  else
+    echo "NOTE    skipping optional ~/.claude rules & skill (Claude Code not installed)"
+  fi
+  if has_pi; then
+    check_managed_rules "$PI_RULE_FILE" "$BLOCK_TMP" || CHECK_FAIL=$((CHECK_FAIL + 1))
+  else
+    echo "NOTE    skipping optional ~/.pi/agent/AGENTS.md (Pi not installed)"
+  fi
+  rm -f "$BLOCK_TMP"
 
   if [ -d "$TARGET_ROOT/.git" ]; then
     if [ -x "$TARGET_ROOT/.git/hooks/post-merge" ]; then
@@ -221,8 +246,11 @@ if [ "$SKIP_INSTALL" -eq 0 ]; then
   fi
   echo "OK      node $(node -v) ($(command -v node))"
 
-  ensure_tool "Claude Code (claude)" "claude" "$HOME/.local/bin/claude" \
-    "curl -fsSL https://claude.ai/install.sh | bash"
+  if found="$(find_tool "claude" "$HOME/.local/bin/claude")"; then
+    echo "OK      Claude Code (claude) ($found)"
+  else
+    echo "NOTE    optional Claude Code (claude) not installed (skipped)"
+  fi
   ensure_tool "Codex (@openai/codex)" "codex" "" \
     "npm install -g @openai/codex"
   ensure_tool "Antigravity CLI (agy)" "agy" "$HOME/.local/bin/agy" \
@@ -267,10 +295,21 @@ write_block_file "$BLOCK_TMP"
 for p in "${RULE_FILES[@]}"; do
   set_managed_rules "$p" "$BLOCK_TMP"
 done
-rm -f "$BLOCK_TMP"
 for p in "${SKILL_LINKS[@]}"; do
   safe_hardlink "$p" "$TARGET_ROOT/SKILL.md"
 done
+if has_claude; then
+  set_managed_rules "$CLAUDE_RULE_FILE" "$BLOCK_TMP"
+  safe_hardlink "$CLAUDE_SKILL_LINK" "$TARGET_ROOT/SKILL.md"
+else
+  echo "NOTE    skipping optional ~/.claude rules & skill (Claude Code not installed)"
+fi
+if has_pi; then
+  set_managed_rules "$PI_RULE_FILE" "$BLOCK_TMP"
+else
+  echo "NOTE    skipping optional ~/.pi/agent/AGENTS.md (Pi not installed)"
+fi
+rm -f "$BLOCK_TMP"
 
 if [ -d "$TARGET_ROOT/.git" ]; then
   mkdir -p "$TARGET_ROOT/.git/hooks"
@@ -298,7 +337,7 @@ fi
 NODE_PATH="$(command -v node || echo node)"
 echo ""
 echo "=== Done! Next steps in T3 Code ==="
-echo "1. Sign in / enable providers: Claude, Codex, Antigravity, DeepSeek Harness."
+echo "1. Sign in / enable providers: Codex, Antigravity, DeepSeek Harness (plus Pi for Gemini fallbacks; Claude is optional)."
 echo "2. In T3 Code -> DeepSeek Harness provider settings (or re-run with --configure-t3):"
 echo "   commandPath : $NODE_PATH"
 echo "   commandArgs : [$TARGET_ROOT/deepseek-acp-mcp-proxy.mjs]"

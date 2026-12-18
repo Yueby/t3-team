@@ -36,25 +36,36 @@ function Test-CommandOrPaths {
 }
 
 $ruleFiles = @(
-  (Join-Path $HOME ".claude\CLAUDE.md"),
   (Join-Path $HOME ".codex\AGENTS.md"),
   (Join-Path $HOME ".agents\AGENTS.md"),
   (Join-Path $HOME ".gemini\GEMINI.md")
 )
+$claudeRuleFile = Join-Path $HOME ".claude\CLAUDE.md"
+$piRuleFile = Join-Path $HOME ".pi\agent\AGENTS.md"
 
 $skillLinks = @(
-  (Join-Path $HOME ".claude\skills\t3-team\SKILL.md"),
   (Join-Path $HOME ".codex\skills\t3-team\SKILL.md"),
   (Join-Path $HOME ".agents\skills\t3-team\SKILL.md"),
   (Join-Path $HOME ".gemini\config\skills\t3-team\SKILL.md")
 )
+$claudeSkillLink = Join-Path $HOME ".claude\skills\t3-team\SKILL.md"
+
+function Test-ClaudePresent {
+  $found = Test-CommandOrPaths -CommandName "claude" -FallbackPaths @((Join-Path $HOME ".local\bin\claude.exe"))
+  return [bool]$found -or (Test-Path -LiteralPath (Join-Path $HOME ".claude"))
+}
+
+function Test-PiPresent {
+  $found = Test-CommandOrPaths -CommandName "pi"
+  return [bool]$found -or (Test-Path -LiteralPath (Join-Path $HOME ".pi\agent"))
+}
 
 $tools = @(
-  @{ Label = "Claude Code (claude)"; Cmd = "claude"; Fallbacks = @((Join-Path $HOME ".local\bin\claude.exe")); Installer = { Invoke-Expression (Invoke-RestMethod -Uri "https://claude.ai/install.ps1") } },
-  @{ Label = "Codex (@openai/codex)"; Cmd = "codex"; Fallbacks = @(); Installer = { npm install -g @openai/codex } },
-  @{ Label = "Antigravity CLI (agy)"; Cmd = "agy"; Fallbacks = @((Join-Path $env:LOCALAPPDATA "agy\bin\agy.exe")); Installer = { Invoke-Expression (Invoke-RestMethod -Uri "https://antigravity.google/cli/install.ps1") } },
-  @{ Label = "DeepSeek Harness (@deepseek-ai/dsh)"; Cmd = "dsh"; Fallbacks = @(); Installer = { npm install -g @deepseek-ai/dsh } },
-  @{ Label = "DeepSeek ACP (deepseek-acp)"; Cmd = "deepseek-acp"; Fallbacks = @(); Installer = { npm install -g deepseek-acp } }
+  @{ Label = "Claude Code (claude)"; Cmd = "claude"; Fallbacks = @((Join-Path $HOME ".local\bin\claude.exe")); Optional = $true; Installer = { Invoke-Expression (Invoke-RestMethod -Uri "https://claude.ai/install.ps1") } },
+  @{ Label = "Codex (@openai/codex)"; Cmd = "codex"; Fallbacks = @(); Optional = $false; Installer = { npm install -g @openai/codex } },
+  @{ Label = "Antigravity CLI (agy)"; Cmd = "agy"; Fallbacks = @((Join-Path $env:LOCALAPPDATA "agy\bin\agy.exe")); Optional = $false; Installer = { Invoke-Expression (Invoke-RestMethod -Uri "https://antigravity.google/cli/install.ps1") } },
+  @{ Label = "DeepSeek Harness (@deepseek-ai/dsh)"; Cmd = "dsh"; Fallbacks = @(); Optional = $false; Installer = { npm install -g @deepseek-ai/dsh } },
+  @{ Label = "DeepSeek ACP (deepseek-acp)"; Cmd = "deepseek-acp"; Fallbacks = @(); Optional = $false; Installer = { npm install -g deepseek-acp } }
 )
 
 function Test-HardLinkMatch {
@@ -174,6 +185,8 @@ if ($Check) {
     $found = Test-CommandOrPaths -CommandName $t.Cmd -FallbackPaths $t.Fallbacks
     if ($found) {
       Write-Host "OK      $($t.Label) ($found)"
+    } elseif ($t.Optional) {
+      Write-Host "NOTE    optional $($t.Label) not installed"
     } else {
       Write-Host "FAIL    missing $($t.Label)"
       $checkFail++
@@ -189,6 +202,17 @@ if ($Check) {
   }
   foreach ($p in $skillLinks) {
     if (-not (Test-HardLinkMatch -LinkPath $p -TargetPath $skillSrc)) { $checkFail++ }
+  }
+  if (Test-ClaudePresent) {
+    if (-not (Test-ManagedRules -Path $claudeRuleFile -Block $rulesBlock)) { $checkFail++ }
+    if (-not (Test-HardLinkMatch -LinkPath $claudeSkillLink -TargetPath $skillSrc)) { $checkFail++ }
+  } else {
+    Write-Host "NOTE    skipping optional ~/.claude rules & skill (Claude Code not installed)"
+  }
+  if (Test-PiPresent) {
+    if (-not (Test-ManagedRules -Path $piRuleFile -Block $rulesBlock)) { $checkFail++ }
+  } else {
+    Write-Host "NOTE    skipping optional ~/.pi/agent/AGENTS.md (Pi not installed)"
   }
 
   $hookPath = Join-Path $targetRoot ".git\hooks\post-merge"
@@ -248,6 +272,10 @@ if (-not $SkipInstall) {
     $found = Test-CommandOrPaths -CommandName $t.Cmd -FallbackPaths $t.Fallbacks
     if ($found) {
       Write-Host "OK      $($t.Label) ($found)"
+      continue
+    }
+    if ($t.Optional) {
+      Write-Host "NOTE    optional $($t.Label) not installed (skipped)"
       continue
     }
     Write-Host "MISSING $($t.Label) -> installing..."
@@ -324,6 +352,17 @@ $rulesBlock = Get-ManagedBlock -SourcePath (Join-Path $targetRoot "T3_RULES.md")
 $skillSrc = Join-Path $targetRoot "SKILL.md"
 foreach ($p in $ruleFiles) { Set-ManagedRules -Path $p -Block $rulesBlock }
 foreach ($p in $skillLinks) { Set-SafeHardLink -LinkPath $p -TargetPath $skillSrc }
+if (Test-ClaudePresent) {
+  Set-ManagedRules -Path $claudeRuleFile -Block $rulesBlock
+  Set-SafeHardLink -LinkPath $claudeSkillLink -TargetPath $skillSrc
+} else {
+  Write-Host "NOTE    skipping optional ~/.claude rules & skill (Claude Code not installed)"
+}
+if (Test-PiPresent) {
+  Set-ManagedRules -Path $piRuleFile -Block $rulesBlock
+} else {
+  Write-Host "NOTE    skipping optional ~/.pi/agent/AGENTS.md (Pi not installed)"
+}
 
 # 3. Install git post-merge hook so `git pull` never silently leaves broken hardlinks
 $gitHooksDir = Join-Path $targetRoot ".git\hooks"
@@ -378,7 +417,7 @@ $proxyPath = Join-Path $targetRoot "deepseek-acp-mcp-proxy.mjs"
 
 Write-Host ""
 Write-Host "=== Done! Next steps in T3 Code ==="
-Write-Host "1. Sign in / enable providers: Claude, Codex, Antigravity, DeepSeek Harness."
+Write-Host "1. Sign in / enable providers: Codex, Antigravity, DeepSeek Harness (plus Pi for Gemini fallbacks; Claude is optional)."
 Write-Host "2. In T3 Code -> DeepSeek Harness provider settings (or re-run with -ConfigureT3):"
 Write-Host "   commandPath : $nodePath"
 Write-Host "   commandArgs : [$proxyPath]"

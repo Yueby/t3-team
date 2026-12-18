@@ -4,8 +4,8 @@ description: >-
   T3 Code ONLY (requires T3 Code's delegate_task MCP tool). Never activate outside T3 Code
   or inside a delegated child thread. Routes multi-agent tasks in a top-level T3 Code thread
   across 4 specialist roles (@explorer on DeepSeek, @fixer on Codex, @designer on Antigravity,
-  @oracle on Claude). Load when orchestrating non-trivial work or when the user mentions
-  @explorer, @fixer, @designer, or @oracle in T3 Code.
+  @oracle on Codex; Pi Gemini fallbacks). Load when orchestrating non-trivial work or when the
+  user mentions @explorer, @fixer, @designer, or @oracle in T3 Code.
 ---
 
 # T3 Code Multi-Agent Orchestration (`t3-team`)
@@ -26,12 +26,12 @@ Call `orchestrator_capabilities` once per thread before your first `delegate_tas
 | Role | `delegate_task.role` | `providerInstanceId` | `model` | `target.options` | `isolation` | Role prompt file |
 |---|---|---|---|---|---|---|
 | `@explorer` | `research` | `acpRegistry_deepseek_harness` | `deepseek-flash` | `{"reasoning":"low","sandbox":"read-only"}` | `shared` | `~/.agents/t3-team/roles/explorer.md` |
-| `@fixer` | `implementation` | `codex` | `gpt-6.3-astra` | `{"reasoningEffort":"medium","serviceTier":"priority"}` | `shared` (parallel writers: `worktree`) | `~/.agents/t3-team/roles/fixer.md` |
+| `@fixer` | `implementation` | `codex` | `gpt-6.2-sol` | `{"reasoningEffort":"medium","serviceTier":"priority"}` | `shared` (parallel writers: `worktree`) | `~/.agents/t3-team/roles/fixer.md` |
 | `@designer` | `design` | `antigravity` | `gemini-4-neon` | `{"thought_level":"high"}` | `shared` (parallel writers: `worktree`) | `~/.agents/t3-team/roles/designer.md` |
-| `@oracle` | `review` | `claudeAgent` | `claude-opus-5-5` | `{"effort":"high"}` | `shared` (read-only) | `~/.agents/t3-team/roles/oracle.md` |
+| `@oracle` | `review` | `codex` | `gpt-6.3-astra` | `{"reasoningEffort":"high","serviceTier":"priority"}` | `shared` (read-only) | `~/.agents/t3-team/roles/oracle.md` |
 
 - Because `delegate_task` starts a child with **only `task`** (no parent history, no pre-saved role prompt), read the role's prompt file (`~/.agents/t3-team/roles/<role>.md`) and prepend its role instructions at the top of `task`, followed by the structured task brief.
-- `@fixer` runs `gpt-6.3-astra` with `serviceTier: priority` (Codex fast mode). Priority is not charged extra until 2027-01-01; on or after that date use `serviceTier: default` unless the user says otherwise. `gpt-6.2-sol` (`reasoningEffort: medium`) is the proven fallback if astra misbehaves on bounded edits (it tends to over-orchestrate small tasks, so keep briefs goal-first with explicit scope).
+- Codex roles (`@fixer` on `gpt-6.2-sol`, `@oracle` on `gpt-6.3-astra`) use `serviceTier: priority` (Codex fast mode). Priority is not charged extra until 2027-01-01; on or after that date use `serviceTier: default` unless the user says otherwise. Keep `@fixer` briefs goal-first with explicit scope so `gpt-6.2-sol` executes cleanly; keep `@oracle` at `reasoningEffort: high` unless the user explicitly asks to escalate higher.
 - When the user explicitly names a role with `@explorer` / `@fixer` / `@designer` / `@oracle`, treat it as a direct instruction to delegate that part of the work to that role.
 - If the user asks for a different thinking level or model for a specific run, override `target.model` / `target.options` accordingly.
 - The `providerInstanceId` in the table is the role's **primary** instance. The user may have logged in several accounts of the same provider (e.g. `antigravity`, `antigravity_2`, ...); see "Same-Driver Failover".
@@ -53,7 +53,7 @@ Applies when a role's child fails because the provider account is unusable. Neve
 2. Transient network/timeout failure → retry once on the same instance, then switch.
 3. Cap per task: an instance that failed with quota / rate-limit / auth is **not tried again** in that task (it will still be exhausted). An instance that failed only with transient network/timeout may be tried once more after the rest of the pool has been tried (at most 2 attempts total). When no instance is left to try, stop and report to the user which instances failed and why.
 4. Sticky within a thread: remember the last instance that succeeded for each driver and start the next delegation of that role there, so you do not re-hit an exhausted account on every call. A new thread starts from the primary again (rotation state is not persisted across threads).
-5. Same driver first. Never fall through to a different provider driver (Codex/Claude/DeepSeek/...) automatically, except the explicit entries in "Cross-Driver Fallback"; for any other role, if every same-driver instance fails, report to the user.
+5. Same driver first. Never fall through to a different provider driver (Codex/Antigravity/DeepSeek/Pi/...) automatically, except the explicit entries in "Cross-Driver Fallback"; for any other role, if every same-driver instance fails, report to the user.
 6. If the user names a specific instance, use exactly that one and do not rotate unless they say so.
 
 **Retry safety** — before re-dispatching a write-capable role (`@fixer`, `@designer`), inspect the workspace with the project's actual VCS for partial changes left by the failed child. Tell the new child in the brief what already changed and to continue from it (or revert it first if it is incoherent). Read-only roles (`@explorer`, `@oracle`) can simply be re-dispatched.
@@ -66,14 +66,17 @@ Only the roles listed here may leave their driver, and only after every instance
 
 | Role | Fallback `providerInstanceId` | `model` | `target.options` |
 |---|---|---|---|
+| `@fixer` | `pi` | `gpt-load-gemini/gemini-4-neon` | `{"thinking":"high"}` |
 | `@designer` | `pi` | `gpt-load-gemini/gemini-4-neon` | `{"thinking":"high"}` |
+| `@oracle` | `pi` | `gpt-load-gemini/gemini-4-carbon` | `{"thinking":"high"}` |
 
-- Keep the role's `role`, `isolation`, and role prompt file (`designer.md`) unchanged; only provider, model, and options change. Apply the same "Retry safety" check for partial edits before dispatching.
+- All cross-driver fallbacks route to token-billed Gemini models on `pi` (do **not** fall back to `pi`'s `gpt-load/gpt-*` Codex OAuth models, which share Codex quota). `@explorer` has no cross-driver fallback so it keeps DeepSeek Harness's external search MCPs.
+- Keep each role's `role`, `isolation`, and role prompt file (`fixer.md`, `designer.md`, `oracle.md`) unchanged; only provider, model, and options change. Apply the same "Retry safety" check for partial edits before re-dispatching write-capable roles (`@fixer`, `@designer`).
 - If the fallback instance is also unusable (`canRunChildTask: false`, `constraints` non-empty, or it fails with an account failure), stop and report to the user; do not chain further.
-- Not sticky across threads: a new thread starts from the primary again. Within a thread, once Antigravity was exhausted, keep using the fallback for later `@designer` delegations until the user says the quota is back or a new thread begins.
-- Reporting: add one line to the final summary such as `designer: antigravity exhausted → fell back to pi (gpt-load-gemini/gemini-4-neon)`.
-- T3 Code launches `pi` plugin-free (`launchArgs`: `--no-extensions --no-mcp --no-skills --no-context-files`), so the child has only built-in `read/bash/edit/write` tools plus T3's own `mcp__t3-code__*`; it has no web search, subagents or Pi `AGENTS.md`. Put all needed constraints in the brief, not in Pi-side config.
-- The Pi model id is not in the default `orchestrator_capabilities` list (it is truncated); confirm it with `orchestrator_capabilities` `search: "neon"` before dispatching. Pi's `thinking` accepts only `low|medium|high` (no `xhigh`), so cap it at `high`. If the id differs, pick the closest Gemini 4 Neon entry on `pi` and state the substitution in the summary.
+- Not sticky across threads: a new thread starts from the primary again. Within a thread, once a role's primary driver pool is exhausted, keep using the fallback for later delegations of roles sharing that driver until the user says the quota is back or a new thread begins.
+- Reporting: add one line to the final summary such as `designer: antigravity exhausted → fell back to pi (gpt-load-gemini/gemini-4-neon)` or `oracle: codex exhausted → fell back to pi (gpt-load-gemini/gemini-4-carbon)`.
+- T3 Code launches `pi` with `--no-extensions` (so terminal Pi plugins such as `pi-subagents` do not collide with T3 Code), while keeping MCP servers, skills, and context files enabled (`~/.pi/agent/AGENTS.md` gets the managed `t3-team` block and Pi auto-discovers `~/.agents/skills/t3-team/SKILL.md`). Keep all role constraints explicit in the brief anyway; fallback children still have no `pi-subagents` or web-search extensions.
+- Pi model ids are not in the default `orchestrator_capabilities` list (it is truncated); confirm them with `orchestrator_capabilities` `search: "gemini"` before dispatching. Pi's `thinking` accepts only `low|medium|high` (no `xhigh`), so cap it at `high`. If an id differs, pick the closest matching Gemini 4 entry on `pi` and state the substitution in the summary.
 
 ## Routing
 
