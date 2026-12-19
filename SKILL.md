@@ -66,15 +66,15 @@ Only the roles listed here may leave their driver, and only after every instance
 
 | Role | Fallback `providerInstanceId` | `model` | `target.options` |
 |---|---|---|---|
-| `@fixer` | `pi` | `gpt-load-gemini/gemini-4-neon` | `{"thinking":"high"}` |
-| `@designer` | `pi` | `gpt-load-gemini/gemini-4-neon` | `{"thinking":"high"}` |
-| `@oracle` | `pi` | `gpt-load-gemini/gemini-4-carbon` | `{"thinking":"high"}` |
+| `@fixer` | `pi` | `gemini-api/gemini-4-neon` | `{"thinking":"high"}` |
+| `@designer` | `pi` | `gemini-api/gemini-4-neon` | `{"thinking":"high"}` |
+| `@oracle` | `pi` | `gemini-api/gemini-4-carbon` | `{"thinking":"high"}` |
 
-- All cross-driver fallbacks route to token-billed Gemini models on `pi` (do **not** fall back to `pi`'s `gpt-load/gpt-*` Codex OAuth models, which share Codex quota). `@explorer` has no cross-driver fallback so it keeps DeepSeek Harness's external search MCPs.
+- All cross-driver fallbacks route to token-billed Gemini models on `pi` under the `gemini-api` provider (do **not** fall back to any Codex OAuth-backed GPT models on `pi`, which share Codex quota). `@explorer` has no cross-driver fallback so it keeps DeepSeek Harness's external search MCPs.
 - Keep each role's `role`, `isolation`, and role prompt file (`fixer.md`, `designer.md`, `oracle.md`) unchanged; only provider, model, and options change. Apply the same "Retry safety" check for partial edits before re-dispatching write-capable roles (`@fixer`, `@designer`).
 - If the fallback instance is also unusable (`canRunChildTask: false`, `constraints` non-empty, or it fails with an account failure), stop and report to the user; do not chain further.
 - Not sticky across threads: a new thread starts from the primary again. Within a thread, once a role's primary driver pool is exhausted, keep using the fallback for later delegations of roles sharing that driver until the user says the quota is back or a new thread begins.
-- Reporting: add one line to the final summary such as `designer: antigravity exhausted → fell back to pi (gpt-load-gemini/gemini-4-neon)` or `oracle: codex exhausted → fell back to pi (gpt-load-gemini/gemini-4-carbon)`.
+- Reporting: add one line to the final summary such as `designer: antigravity exhausted → fell back to pi (gemini-api/gemini-4-neon)` or `oracle: codex exhausted → fell back to pi (gemini-api/gemini-4-carbon)`.
 - T3 Code launches `pi` with `--no-extensions` (so terminal Pi plugins such as `pi-subagents` do not collide with T3 Code), while keeping MCP servers, skills, and context files enabled (`~/.pi/agent/AGENTS.md` gets the managed `t3-team` block and Pi auto-discovers `~/.agents/skills/t3-team/SKILL.md`). Keep all role constraints explicit in the brief anyway; fallback children still have no `pi-subagents` or web-search extensions.
 - Pi model ids are not in the default `orchestrator_capabilities` list (it is truncated); confirm them with `orchestrator_capabilities` `search: "gemini"` before dispatching. Pi's `thinking` accepts only `low|medium|high` (no `xhigh`), so cap it at `high`. If an id differs, pick the closest matching Gemini 4 entry on `pi` and state the substitution in the summary.
 

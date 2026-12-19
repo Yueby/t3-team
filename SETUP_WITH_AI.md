@@ -97,9 +97,9 @@ Only if the user also uses standalone `dsh` / `dsh-tui` outside T3 Code:
 
 ### 2.5 Optional: Pi as Gemini Orchestrator & Cross-Driver Fallback (`@fixer`, `@designer`, `@oracle`)
 
-`SKILL.md` ("Cross-Driver Fallback") sends `@fixer` and `@designer` to `pi` / `gpt-load-gemini/gemini-4-neon` and `@oracle` to `pi` / `gpt-load-gemini/gemini-4-carbon` (all `thinking: high`) only after every instance of the role's primary driver failed with quota / rate-limit / auth errors. Pi can also act as the top-level Orchestrator in T3 Code. Skip this section if the user does not use Pi.
+`SKILL.md` ("Cross-Driver Fallback") sends `@fixer` and `@designer` to `pi` / `gemini-api/gemini-4-neon` and `@oracle` to `pi` / `gemini-api/gemini-4-carbon` (all `thinking: high`) only after every instance of the role's primary driver failed with quota / rate-limit / auth errors. Pi can also act as the top-level Orchestrator in T3 Code. Skip this section if the user does not use Pi.
 
-1. **Pi CLI** (`pi`) must be installed (the installer does not install it) and have a token-billed Gemini model provider exposing `gpt-load-gemini/gemini-4-neon` and `gpt-load-gemini/gemini-4-carbon` in `~/.pi/agent/models.json`. That file holds API keys and is machine-local: ask the user for it or have them configure it; **never** commit it or copy keys into `~/.agents/t3-team/`.
+1. **Pi CLI** (`pi`) must be installed (the installer does not install it) and have a token-billed Gemini model provider named `gemini-api` exposing `gemini-api/gemini-4-neon` and `gemini-api/gemini-4-carbon` (plus optional `deepseek-api` for `deepseek-api/deepseek-flash`) in `~/.pi/agent/models.json`. Keep provider names consistent across machines (avoid built-in Pi provider names such as `google` or `deepseek`). That file holds API keys and is machine-local: ask the user for it or have them configure it; **never** commit it or copy keys into `~/.agents/t3-team/`.
 2. In T3 Code, add / enable the **Pi** provider instance (`providerInstanceId: pi`).
 3. **Disable Pi terminal extensions only (`--no-extensions`).** In T3 Code, Pi should not load terminal plugins such as `pi-subagents` or interactive TUI extensions (they collide with T3 Code's `delegate_task`), **but** it should keep MCP servers, skills (Pi auto-discovers `~/.agents/skills/t3-team/SKILL.md`), and context files (project `AGENTS.md` + `~/.pi/agent/AGENTS.md`, which the installer syncs with the managed `t3-team` block). Run:
    ```powershell
@@ -126,7 +126,7 @@ Only if the user also uses standalone `dsh` / `dsh-tui` outside T3 Code:
    - Every `model` / `target.options` in the `SKILL.md` role table, plus the fallback models in "Cross-Driver Fallback", is accepted on this machine. If model IDs differ on the new machine, update `~/.agents/t3-team/SKILL.md` (hardlinks propagate automatically).
    - *(Optional)* If the user has several accounts of one provider (e.g. a second Antigravity login), confirm each shows up as its own instance with `canRunChildTask: true`; "Same-Driver Failover" in `SKILL.md` rotates between them automatically.
 3. Run a minimal read-only smoke test on `@explorer` (e.g., ask it to confirm which external search MCP tools are mounted) to verify `deepseek-acp-mcp-proxy.mjs` + `deepseek-mcp-servers.json` start cleanly with zero errors.
-4. *(If Pi is used, see 2.5)* `orchestrator_capabilities` with `search: "gemini"` should list `pi` with `canRunChildTask: true`, `gpt-load-gemini/gemini-4-neon`, and `gpt-load-gemini/gemini-4-carbon`. Then delegate a read-only task to `pi` asking it to list its available tools: built-in `read, bash, powershell, edit, write`, configured MCP tools, and T3's `mcp__t3-code__*` tools may appear — no Pi extension tools (e.g. `pi-subagents`).
+4. *(If Pi is used, see 2.5)* `orchestrator_capabilities` with `search: "gemini"` should list `pi` with `canRunChildTask: true`, `gemini-api/gemini-4-neon`, and `gemini-api/gemini-4-carbon`. Then delegate a read-only task to `pi` asking it to list its available tools: built-in `read, bash, powershell, edit, write`, configured MCP tools, and T3's `mcp__t3-code__*` tools may appear — no Pi extension tools (e.g. `pi-subagents`).
 
 ---
 
@@ -147,7 +147,7 @@ Report back to the user with:
 - [ ] Node.js version & required CLIs (`codex`, `agy`, `dsh`, `deepseek-acp`) status (`claude` optional)
 - [ ] Rules blocks present in the agents' global rules files and `SKILL.md` hardlinks verified intact (`~/.claude` synced only when present)
 - [ ] T3 Code `acpRegistry_deepseek_harness` pointing to `deepseek-acp-mcp-proxy.mjs`
-- [ ] *(If Pi is used)* T3 Code `pi` instance has `launchArgs` set to `--no-extensions` (MCP, skills & context files enabled), `~/.pi/agent/AGENTS.md` has the `t3-team` block, and `gpt-load-gemini/gemini-4-neon` + `gpt-load-gemini/gemini-4-carbon` are available
+- [ ] *(If Pi is used)* T3 Code `pi` instance has `launchArgs` set to `--no-extensions` (MCP, skills & context files enabled), `~/.pi/agent/AGENTS.md` has the `t3-team` block, and `gemini-api/gemini-4-neon` + `gemini-api/gemini-4-carbon` are available
 - [ ] DSH credentials & env vars verified (`DEEPSEEK_API_KEY` via `deepseek-acp --setup` or T3 env, plus `DEEPSEEK_BASE_URL` if using a custom endpoint)
 - [ ] Search MCPs (`context7`, `deepwiki`, `gh_grep`, `exa`) verified reachable / customized
 - [ ] Any remaining interactive steps (e.g., T3 Code restart, provider sign-in, API keys)
