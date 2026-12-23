@@ -174,9 +174,12 @@ if ($Check) {
     $nodeVerRaw = (& node -v).Trim().TrimStart('v')
     Write-Host "OK      node v$nodeVerRaw ($($nodeCmd.Source))"
     try {
-      if ([version]$nodeVerRaw -lt [version]"22.19.0") {
-        Write-Host "WARN    node < 22.19.0 (deepseek-acp requires >= 22.19.0)"
+      $nv = [version]$nodeVerRaw
+      if ($nv -lt [version]"22.19.0") {
+        Write-Host "WARN    node < 22.19.0 (deepseek-acp requires >= 22.19.0; @deepseek-ai/dsh requires ^24.22.3 || >= 26.13.1)"
         $checkFail++
+      } elseif (-not (($nv.Major -eq 24 -and $nv -ge [version]"24.22.3") -or ($nv -ge [version]"26.13.1"))) {
+        Write-Host "NOTE    node v$nodeVerRaw (< 24.22.3): deepseek-acp works, but @deepseek-ai/dsh@0.3+ requires ^24.22.3 || >= 26.13.1"
       }
     } catch {}
   }
@@ -255,12 +258,16 @@ if (-not $SkipInstall) {
   $nodeCmd = Get-Command node -ErrorAction SilentlyContinue
   $npmCmd = Get-Command npm -ErrorAction SilentlyContinue
   if (-not $nodeCmd -or -not $npmCmd) {
-    throw "Node.js (>= 22.19.0) and npm are required first. Install Node.js from https://nodejs.org/ and re-run."
+    throw "Node.js (>= 24.22.3 LTS recommended; >= 22.19.0 minimum) and npm are required first. Install Node.js from https://nodejs.org/ and re-run."
   }
   $nodeVerRaw = (& node -v).Trim().TrimStart('v')
   try {
-    if ([version]$nodeVerRaw -lt [version]"22.19.0") {
-      Write-Warning "Node.js v$nodeVerRaw detected; deepseek-acp requires >= 22.19.0."
+    $nv = [version]$nodeVerRaw
+    if ($nv -lt [version]"22.19.0") {
+      Write-Warning "Node.js v$nodeVerRaw detected; deepseek-acp requires >= 22.19.0 and @deepseek-ai/dsh requires ^24.22.3 || >= 26.13.1."
+    } elseif (-not (($nv.Major -eq 24 -and $nv -ge [version]"24.22.3") -or ($nv -ge [version]"26.13.1"))) {
+      Write-Host "OK      node v$nodeVerRaw ($($nodeCmd.Source))"
+      Write-Warning "@deepseek-ai/dsh@0.3+ requires Node.js ^24.22.3 || >= 26.13.1 (detected v$nodeVerRaw). Upgrade Node.js if dsh installation fails."
     } else {
       Write-Host "OK      node v$nodeVerRaw ($($nodeCmd.Source))"
     }
@@ -435,11 +442,12 @@ $proxyPath = Join-Path $targetRoot "deepseek-acp-mcp-proxy.mjs"
 
 Write-Host ""
 Write-Host "=== Done! Next steps in T3 Code ==="
-Write-Host "1. Sign in / enable providers: Codex, Antigravity, DeepSeek Harness (plus Pi for Gemini fallbacks; Claude is optional)."
-Write-Host "2. In T3 Code -> DeepSeek Harness provider settings (or re-run with -ConfigureT3):"
+Write-Host "1. Configure DeepSeek API Key (first-time setup): run 'deepseek-acp --setup' in terminal (or set DEEPSEEK_API_KEY in T3 Code -> DeepSeek Harness -> Environment)."
+Write-Host "2. Sign in / enable providers in T3 Code: Codex, Antigravity, DeepSeek Harness (plus Pi for Gemini fallbacks; Claude is optional)."
+Write-Host "3. In T3 Code -> DeepSeek Harness provider settings (auto-configured if you passed -ConfigureT3):"
 Write-Host "   commandPath : $nodePath"
 Write-Host "   commandArgs : [$proxyPath]"
-Write-Host "3. Run 'powershell -ExecutionPolicy Bypass -File `"$targetRoot\install.ps1`" -Check' anytime to diagnose."
+Write-Host "4. Restart T3 Code, then run 'powershell -ExecutionPolicy Bypass -File `"$targetRoot\install.ps1`" -Check' anytime to diagnose."
 
 if ($failures.Count -gt 0) {
   Write-Warning "Some steps failed: $($failures -join ', '). Re-run after checking network/permissions."

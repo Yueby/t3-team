@@ -71,6 +71,7 @@ Only the roles listed here may leave their driver, and only after every instance
 | `@designer` | `pi` | `gemini-api/gemini-4-neon` | `{"thinking":"high"}` |
 | `@oracle` | `pi` | `gemini-api/gemini-4-carbon` | `{"thinking":"high"}` |
 
+- **Optional (`pi` only)**: these fallbacks apply only when the user has an enabled `pi` instance exposing the matching Gemini models in `orchestrator_capabilities`. If `pi` is absent, disabled, or lacks a matching Gemini model, treat the role as having no cross-driver fallback and stop to report to the user.
 - All cross-driver fallbacks route to token-billed Gemini models on `pi` under the `gemini-api` provider (do **not** fall back to any Codex OAuth-backed GPT models on `pi`, which share Codex quota). `@explorer` has no cross-driver fallback so it keeps DeepSeek Harness's external search MCPs.
 - Keep each role's `role`, `isolation`, and role prompt file (`fixer.md`, `designer.md`, `oracle.md`) unchanged; only provider, model, and options change. Apply the same "Retry safety" check for partial edits before re-dispatching write-capable roles (`@fixer`, `@designer`).
 - If the fallback instance is also unusable (`canRunChildTask: false`, `constraints` non-empty, or it fails with an account failure), stop and report to the user; do not chain further.

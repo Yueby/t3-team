@@ -131,11 +131,32 @@ check_hardlink() {
   return 1
 }
 
+check_node_version() {
+  local mode="$1" # check | install
+  local ver status
+  ver="$(node -v)"
+  status="$(node -e '
+    const [maj, min, pat] = process.versions.node.split(".").map(Number);
+    const ge = (a, b, c) => maj > a || (maj === a && (min > b || (min === b && pat >= c)));
+    if (!ge(22, 19, 0)) process.stdout.write("too-old");
+    else if ((maj === 24 && ge(24, 22, 3)) || ge(26, 13, 1)) process.stdout.write("ok");
+    else process.stdout.write("dsh-warn");
+  ')"
+  echo "OK      node $ver ($(command -v node))"
+  if [ "$status" = "too-old" ]; then
+    echo "WARN    node $ver < 22.19.0 (deepseek-acp requires >= 22.19.0; @deepseek-ai/dsh requires ^24.22.3 || >= 26.13.1)" >&2
+    [ "$mode" = "check" ] && return 1
+  elif [ "$status" = "dsh-warn" ]; then
+    echo "NOTE    node $ver (< 24.22.3): deepseek-acp works, but @deepseek-ai/dsh@0.3+ requires ^24.22.3 || >= 26.13.1" >&2
+  fi
+  return 0
+}
+
 if [ "$CHECK_ONLY" -eq 1 ]; then
   CHECK_FAIL=0
   echo "=== Doctor: Node.js & CLIs ==="
   if command -v node >/dev/null 2>&1; then
-    echo "OK      node $(node -v) ($(command -v node))"
+    check_node_version check || CHECK_FAIL=$((CHECK_FAIL + 1))
   else
     echo "FAIL    node missing"
     CHECK_FAIL=$((CHECK_FAIL + 1))
@@ -241,10 +262,10 @@ ensure_tool() {
 if [ "$SKIP_INSTALL" -eq 0 ]; then
   echo "=== Step 1: Checking Node.js & required agents ==="
   if ! command -v node >/dev/null 2>&1 || ! command -v npm >/dev/null 2>&1; then
-    echo "ERROR: Node.js (>= 22.19.0) and npm are required first." >&2
+    echo "ERROR: Node.js (>= 24.22.3 LTS recommended; >= 22.19.0 minimum) and npm are required first." >&2
     exit 1
   fi
-  echo "OK      node $(node -v) ($(command -v node))"
+  check_node_version install || true
 
   if found="$(find_tool "claude" "$HOME/.local/bin/claude")"; then
     echo "OK      Claude Code (claude) ($found)"
@@ -352,11 +373,12 @@ fi
 NODE_PATH="$(command -v node || echo node)"
 echo ""
 echo "=== Done! Next steps in T3 Code ==="
-echo "1. Sign in / enable providers: Codex, Antigravity, DeepSeek Harness (plus Pi for Gemini fallbacks; Claude is optional)."
-echo "2. In T3 Code -> DeepSeek Harness provider settings (or re-run with --configure-t3):"
+echo "1. Configure DeepSeek API Key (first-time setup): run 'deepseek-acp --setup' in terminal (or set DEEPSEEK_API_KEY in T3 Code -> DeepSeek Harness -> Environment)."
+echo "2. Sign in / enable providers in T3 Code: Codex, Antigravity, DeepSeek Harness (plus Pi for Gemini fallbacks; Claude is optional)."
+echo "3. In T3 Code -> DeepSeek Harness provider settings (auto-configured if you passed --configure-t3):"
 echo "   commandPath : $NODE_PATH"
 echo "   commandArgs : [$TARGET_ROOT/deepseek-acp-mcp-proxy.mjs]"
-echo "3. Run '$TARGET_ROOT/install.sh --check' anytime to diagnose."
+echo "4. Restart T3 Code, then run '$TARGET_ROOT/install.sh --check' anytime to diagnose."
 
 if [ "${#INSTALL_FAILURES[@]}" -gt 0 ]; then
   echo "WARN: Some steps failed: ${INSTALL_FAILURES[*]}" >&2
