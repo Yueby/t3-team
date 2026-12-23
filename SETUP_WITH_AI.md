@@ -51,7 +51,7 @@ Inspect T3 Code's settings file (`%USERPROFILE%\.t3\userdata\settings.json` on W
 ```
 
 - On Windows, use native backslashes escaped in JSON (e.g. `C:\\nvm4w\\nodejs\\node.exe` and `C:\\Users\\<User>\\.agents\\t3-team\\deepseek-acp-mcp-proxy.mjs`).
-- Optional: hide deprecated `deepseek-v4-pro` under `providerModelPreferences.acpRegistry_deepseek_harness.hiddenModels` so `deepseek-flash` stays the clean default.
+- Optional: when using a custom `deepseek-api` provider in `~/.dsh/deepseek-acp/settings.yaml`, `deepseek-acp` still mounts the built-in `deepseek-official` routes alongside it; hide `deepseek-official::deepseek-flash` and `deepseek-official::deepseek-v4-pro` under `providerModelPreferences.acpRegistry_deepseek_harness.hiddenModels` so `deepseek-api::deepseek-flash` stays the clean picker entry.
 
 ### 2.2 Configure DSH / DeepSeek ACP Environment Variables & Credentials
 
@@ -60,16 +60,19 @@ Inspect T3 Code's settings file (`%USERPROFILE%\.t3\userdata\settings.json` on W
 - **`DEEPSEEK_API_KEY`** (required, choose one):
   - **Recommended**: Run `deepseek-acp --setup` in terminal (saves `DEEPSEEK_API_KEY` into `~/.dsh/.credentials.yaml` with `0600` permissions, independent of GUI env inheritance).
   - **Alternative**: Set `DEEPSEEK_API_KEY` inside T3 Code -> **DeepSeek Harness** -> **Environment** (marked sensitive).
-  - **DSH 0.2 precedence caveat**: `~/.dsh/.credentials.yaml` **overrides** the `DEEPSEEK_API_KEY` env var passed from T3 Code. If you ever rotate keys after running `--setup`, re-run `deepseek-acp --setup` (or remove `DEEPSEEK_API_KEY` from `~/.dsh/.credentials.yaml`).
-- **`DEEPSEEK_BASE_URL`** (required only if using a custom DeepSeek API endpoint / relay):
-  - Set `DEEPSEEK_BASE_URL` in T3 Code -> **DeepSeek Harness** -> **Environment** (ask the user for their endpoint if they use a custom relay; leave unset for official DeepSeek API).
+  - **DSH 0.2+ precedence caveat**: `~/.dsh/.credentials.yaml` **overrides** the `DEEPSEEK_API_KEY` env var passed from T3 Code. If you ever rotate keys after running `--setup`, re-run `deepseek-acp --setup` (or remove `DEEPSEEK_API_KEY` from `~/.dsh/.credentials.yaml`).
+- **Custom OpenAI-compatible gateway (`deepseek-api` provider, recommended when matching Pi's `deepseek-api`)**:
+  - Define provider `deepseek-api` (model `deepseek-flash`, `apiKeyEnv: DEEPSEEK_API_KEY`) under `llm-pi-ai.providers` in machine-local `~/.dsh/deepseek-acp/settings.yaml`.
+  - Set `DEEPSEEK_ACP_PROVIDER=deepseek-api` in T3 Code -> **DeepSeek Harness** -> **Environment** (then `DEEPSEEK_BASE_URL` is not needed).
+- **Official / direct DeepSeek route (`deepseek-official`)**:
+  - Leave `DEEPSEEK_ACP_PROVIDER` unset; only set `DEEPSEEK_BASE_URL` if using a custom DeepSeek-compatible base URL.
 - **Optional DSH / Proxy environment variables** (set in T3 Code -> DeepSeek Harness -> Environment only when needed):
   - `DSH_HOME`: override default `~/.dsh` directory.
   - `DSH_AGENTS_HOME`: override default `~/.agents` directory (where DSH reads `AGENTS.md` and `skills/`).
   - `DEEPSEEK_ACP_BIN`: override auto-discovered `deepseek-acp/lib/bin.js` path for `deepseek-acp-mcp-proxy.mjs`.
   - `DEEPSEEK_DISABLE_MCP`: comma-separated MCP names to temporarily disable (e.g. `exa,deepwiki`).
   - `DEEPSEEK_ACP_LSP_SERVERS`: custom LSP servers JSON (replaces default `typescript-language-server` / `pyright` / `gopls` / `rust-analyzer`).
-  - `DEEPSEEK_ACP_PROMPT_SUGGESTIONS`: set to `false` to disable the extra per-turn follow-up suggestion request in `deepseek-acp >= 0.14.0` (recommended for `@explorer` subagents to avoid extra billed calls).
+  - `DEEPSEEK_ACP_PROMPT_SUGGESTIONS`: automatically set to `false` by `-ConfigureT3` / `--configure-t3` to disable the extra per-turn follow-up suggestion request in `deepseek-acp >= 0.14.0` (recommended for `@explorer` subagents to avoid extra billed calls).
 
 ### 2.3 Verify / Customize DSH Search MCPs (`deepseek-mcp-servers.json`)
 

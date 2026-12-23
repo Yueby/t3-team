@@ -25,12 +25,13 @@ Call `orchestrator_capabilities` once per thread before your first `delegate_tas
 
 | Role | `delegate_task.role` | `providerInstanceId` | `model` | `target.options` | `isolation` | Role prompt file |
 |---|---|---|---|---|---|---|
-| `@explorer` | `research` | `acpRegistry_deepseek_harness` | `deepseek-flash` | `{"reasoning":"low","sandbox":"read-only"}` | `shared` | `~/.agents/t3-team/roles/explorer.md` |
+| `@explorer` | `research` | `acpRegistry_deepseek_harness` | `deepseek-api::deepseek-flash` | `{"reasoning":"low","sandbox":"read-only"}` | `shared` | `~/.agents/t3-team/roles/explorer.md` |
 | `@fixer` | `implementation` | `codex` | `gpt-6.2-sol` | `{"reasoningEffort":"medium","serviceTier":"priority"}` | `shared` (parallel writers: `worktree`) | `~/.agents/t3-team/roles/fixer.md` |
 | `@designer` | `design` | `antigravity` | `gemini-4-neon` | `{"thought_level":"high"}` | `shared` (parallel writers: `worktree`) | `~/.agents/t3-team/roles/designer.md` |
 | `@oracle` | `review` | `codex` | `gpt-6.3-astra` | `{"reasoningEffort":"high","serviceTier":"priority"}` | `shared` (read-only) | `~/.agents/t3-team/roles/oracle.md` |
 
 - Because `delegate_task` starts a child with **only `task`** (no parent history, no pre-saved role prompt), read the role's prompt file (`~/.agents/t3-team/roles/<role>.md`) and prepend its role instructions at the top of `task`, followed by the structured task brief.
+- `@explorer` targets `deepseek-api::deepseek-flash` when a custom `deepseek-api` provider is configured in `~/.dsh/deepseek-acp/settings.yaml`; on a single-provider machine exposing only bare `deepseek-flash`, use `deepseek-flash`.
 - Codex roles (`@fixer` on `gpt-6.2-sol`, `@oracle` on `gpt-6.3-astra`) use `serviceTier: priority` (Codex fast mode). Priority is not charged extra until 2027-01-01; on or after that date use `serviceTier: default` unless the user says otherwise. Keep `@fixer` briefs goal-first with explicit scope so `gpt-6.2-sol` executes cleanly; keep `@oracle` at `reasoningEffort: high` unless the user explicitly asks to escalate higher.
 - When the user explicitly names a role with `@explorer` / `@fixer` / `@designer` / `@oracle`, treat it as a direct instruction to delegate that part of the work to that role.
 - If the user asks for a different thinking level or model for a specific run, override `target.model` / `target.options` accordingly.

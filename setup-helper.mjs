@@ -246,11 +246,20 @@ function handleConfigureT3({ checkOnly }) {
     data.providerInstances = {}
   }
   const prev = data.providerInstances.acpRegistry_deepseek_harness || {}
+  const prevEnv = Array.isArray(prev.environment) ? [...prev.environment] : []
+  if (!prevEnv.some((e) => e?.name === 'DEEPSEEK_ACP_PROMPT_SUGGESTIONS')) {
+    prevEnv.push({
+      name: 'DEEPSEEK_ACP_PROMPT_SUGGESTIONS',
+      value: 'false',
+      sensitive: false,
+    })
+  }
   data.providerInstances.acpRegistry_deepseek_harness = {
     ...prev,
     driver: prev.driver || 'acpRegistry',
     displayName: prev.displayName || 'DeepSeek Harness',
     enabled: true,
+    environment: prevEnv,
     config: {
       ...(prev.config && typeof prev.config === 'object' ? prev.config : {}),
       commandPath: nodePath,
