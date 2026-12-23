@@ -141,6 +141,55 @@ function hasPiBinary() {
   return spawnSync(probe, ['pi'], { stdio: 'ignore' }).status === 0
 }
 
+// Lightweight zero-dependency reader for custom provider names under `llm-pi-ai.providers`
+// in `~/.dsh/deepseek-acp/settings.yaml`.
+function readDshAcpCustomProviders() {
+  const dshHome = process.env.DSH_HOME || join(homedir(), '.dsh')
+  const file = join(dshHome, 'deepseek-acp', 'settings.yaml')
+  if (!existsSync(file)) return []
+  try {
+    const lines = readFileSync(file, 'utf8').split(/\r?\n/)
+    let inPiAi = false
+    let inProviders = false
+    let providersIndent = -1
+    let keyIndent = -1
+    const names = []
+    for (const raw of lines) {
+      const trimmed = raw.trim()
+      if (!trimmed || trimmed.startsWith('#')) continue
+      const indent = raw.length - raw.trimStart().length
+      if (indent === 0) {
+        inPiAi = /^llm-pi-ai\s*:/.test(trimmed)
+        inProviders = false
+        providersIndent = -1
+        keyIndent = -1
+        continue
+      }
+      if (!inPiAi) continue
+      if (!inProviders) {
+        if (/^providers\s*:/.test(trimmed)) {
+          inProviders = true
+          providersIndent = indent
+          keyIndent = -1
+        }
+        continue
+      }
+      if (indent <= providersIndent) {
+        inProviders = false
+        continue
+      }
+      if (keyIndent === -1) keyIndent = indent
+      if (indent === keyIndent) {
+        const m = trimmed.match(/^(['"]?)([A-Za-z0-9_.-]+)\1\s*:/)
+        if (m) names.push(m[2])
+      }
+    }
+    return names
+  } catch {
+    return []
+  }
+}
+
 function handleConfigureT3({ checkOnly }) {
   const settingsPath = getT3SettingsPath()
   const proxyPath = join(__dirname, 'deepseek-acp-mcp-proxy.mjs')
@@ -253,6 +302,21 @@ function handleConfigureT3({ checkOnly }) {
       value: 'false',
       sensitive: false,
     })
+  }
+  if (!prevEnv.some((e) => e?.name === 'DEEPSEEK_ACP_PROVIDER')) {
+    const customProviders = readDshAcpCustomProviders()
+    if (customProviders.length === 1) {
+      prevEnv.push({
+        name: 'DEEPSEEK_ACP_PROVIDER',
+        value: customProviders[0],
+        sensitive: false,
+      })
+      console.log(`SET     DEEPSEEK_ACP_PROVIDER=${customProviders[0]} (from ~/.dsh/deepseek-acp/settings.yaml)`)
+    } else if (customProviders.length > 1) {
+      console.log(
+        `NOTE    Multiple custom providers in ~/.dsh/deepseek-acp/settings.yaml (${customProviders.join(', ')}); set DEEPSEEK_ACP_PROVIDER manually if desired`,
+      )
+    }
   }
   data.providerInstances.acpRegistry_deepseek_harness = {
     ...prev,
