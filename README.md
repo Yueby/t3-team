@@ -7,9 +7,9 @@ Portable T3 Code multi-agent orchestration pack across `DeepSeek Harness`, `Code
 - `T3_RULES.md` — The T3 Code orchestration trigger section. The installer injects it between `<!-- t3-team:begin -->` / `<!-- t3-team:end -->` markers into each agent's own global rules file (`CLAUDE.md` / `AGENTS.md` / `GEMINI.md`); the rest of those files is never touched.
 - `SKILL.md` — Authoritative role roster (`providerInstanceId`, `model`, `target.options`, `isolation`), routing rules, brief template, and review loop policy.
 - `roles/` — Role prompt files (`explorer.md`, `fixer.md`, `designer.md`, `oracle.md`).
-- `deepseek-acp-mcp-proxy.mjs` & `deepseek-mcp-servers.json` — ACP stdio proxy injecting external search/doc MCPs (`context7`, `deepwiki`, `gh_grep`, `exa`) into DeepSeek Harness (`@explorer`) and fixing `reasoning` option categorization (`model` -> `thought_level`) on the wire. Supports optional git-ignored `deepseek-mcp-servers.local.json` overrides, `"disabled": true`, and `DEEPSEEK_DISABLE_MCP`.
-- `setup-helper.mjs` — Cross-platform helper used by the installers to idempotently patch the upstream `deepseek-acp/lib/config/options.js` bug (`REASONING_OPTION` `category: 'model'` -> `'thought_level'`), check MCP reachability, and configure T3 Code `settings.json` (DeepSeek Harness proxy, plus `--no-extensions` `launchArgs` for the `pi` instance). It only edits T3 Code settings and `deepseek-acp`; it never modifies Pi itself.
-- `install.ps1` / `install.sh` — One-command installer & doctor for Windows and macOS/Linux (installs missing required CLIs + `deepseek-acp`, patches `deepseek-acp`, syncs the `t3-team` block into global rules files, creates `SKILL.md` hardlinks, and installs a git `post-merge` hook so `git pull` re-syncs them; Claude Code is optional and only synced when installed).
+- `deepseek-acp-mcp-proxy.mjs` & `deepseek-mcp-servers.json` — ACP stdio proxy injecting external search/doc MCPs (`context7`, `deepwiki`, `gh_grep`, `exa`) into DeepSeek Harness (`@explorer`). Supports optional git-ignored `deepseek-mcp-servers.local.json` overrides, `"disabled": true`, and `DEEPSEEK_DISABLE_MCP`.
+- `setup-helper.mjs` — Cross-platform helper used by the installers to verify `deepseek-acp` (`>= 0.14.0`), check MCP reachability, and configure T3 Code `settings.json` (DeepSeek Harness proxy, plus `--no-extensions` `launchArgs` for the `pi` instance). It only edits T3 Code settings; it never modifies `deepseek-acp` or Pi itself.
+- `install.ps1` / `install.sh` — One-command installer & doctor for Windows and macOS/Linux (installs/upgrades missing required CLIs + `deepseek-acp >= 0.14.0`, syncs the `t3-team` block into global rules files, creates `SKILL.md` hardlinks, and installs a git `post-merge` hook so `git pull` re-syncs them; Claude Code is optional and only synced when installed).
 - `SETUP_WITH_AI.md` — Step-by-step runbook you can hand to any AI assistant on a new machine to finish environment setup, T3 Code `settings.json`, DSH search MCP tuning, and smoke tests.
 
 ## Quick Setup via AI (Recommended on a New Machine)
@@ -40,19 +40,19 @@ Defined in `SKILL.md` ("Same-Driver Failover" and "Cross-Driver Fallback"):
 
 ## Install on a New Machine
 
-Prerequisite: Node.js `>= 22.19.0` (required by `deepseek-acp`).
+Prerequisite: Node.js `>= 22.19.0` for `deepseek-acp` (`^24.22.3 || >= 26.13.1` recommended for standalone `@deepseek-ai/dsh@0.3+`).
 
 1. Clone or copy this repository to `~/.agents/t3-team` (or anywhere else — the installer copies into `~/.agents/t3-team` automatically):
    ```powershell
    gh repo clone Yueby/t3-team "$HOME\.agents\t3-team"
    ```
-2. Run the installer. It automatically checks/installs any missing required CLIs (`@openai/codex`, `agy`, `@deepseek-ai/dsh`, `deepseek-acp`; `claude` is optional and never forced), patches `deepseek-acp`'s `options.js` bug, links global rules & skills, and installs a `post-merge` git hook:
+2. Run the installer. It automatically checks/installs missing required CLIs (`@openai/codex`, `agy`, `@deepseek-ai/dsh`, `deepseek-acp >= 0.14.0`; `claude` is optional and never forced), links global rules & skills, and installs a `post-merge` git hook:
    - **Windows (PowerShell)**:
      ```powershell
      powershell -ExecutionPolicy Bypass -File "$HOME\.agents\t3-team\install.ps1"
      ```
      - `-ConfigureT3` — also back up and update `~/.t3/userdata/settings.json` for `acpRegistry_deepseek_harness` and `pi` `launchArgs`.
-     - `-Check` — read-only doctor (checks Node, required CLIs + optional `claude`, rules blocks, skill hardlinks, `deepseek-acp` patch, T3 settings, and search MCP reachability).
+     - `-Check` — read-only doctor (checks Node, required CLIs + optional `claude`, rules blocks, skill hardlinks, `deepseek-acp` version, T3 settings, and search MCP reachability).
      - `-SkipInstall` — only refresh hardlinks (auto-run on `git pull` via `post-merge` hook).
      - `-LinkAntigravityMcp` — also hardlink `~/.gemini/config/mcp_config.json` into T3 Code's isolated Antigravity config directory.
    - **macOS / Linux**:

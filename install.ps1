@@ -64,8 +64,8 @@ $tools = @(
   @{ Label = "Claude Code (claude)"; Cmd = "claude"; Fallbacks = @((Join-Path $HOME ".local\bin\claude.exe")); Optional = $true; Installer = { Invoke-Expression (Invoke-RestMethod -Uri "https://claude.ai/install.ps1") } },
   @{ Label = "Codex (@openai/codex)"; Cmd = "codex"; Fallbacks = @(); Optional = $false; Installer = { npm install -g @openai/codex } },
   @{ Label = "Antigravity CLI (agy)"; Cmd = "agy"; Fallbacks = @((Join-Path $env:LOCALAPPDATA "agy\bin\agy.exe")); Optional = $false; Installer = { Invoke-Expression (Invoke-RestMethod -Uri "https://antigravity.google/cli/install.ps1") } },
-  @{ Label = "DeepSeek Harness (@deepseek-ai/dsh)"; Cmd = "dsh"; Fallbacks = @(); Optional = $false; Installer = { npm install -g @deepseek-ai/dsh } },
-  @{ Label = "DeepSeek ACP (deepseek-acp)"; Cmd = "deepseek-acp"; Fallbacks = @(); Optional = $false; Installer = { npm install -g deepseek-acp } }
+  @{ Label = "DeepSeek Harness (@deepseek-ai/dsh)"; Cmd = "dsh"; Fallbacks = @(); Optional = $false; Installer = { npm install -g @deepseek-ai/dsh@latest } },
+  @{ Label = "DeepSeek ACP (deepseek-acp)"; Cmd = "deepseek-acp"; Fallbacks = @(); Optional = $false; Installer = { npm install -g deepseek-acp@latest } }
 )
 
 function Test-HardLinkMatch {
@@ -225,7 +225,7 @@ if ($Check) {
   }
 
   Write-Host ""
-  Write-Host "=== Doctor: deepseek-acp patch, T3 settings & search MCPs ==="
+  Write-Host "=== Doctor: deepseek-acp version, T3 settings & search MCPs ==="
   $patchHelper = Join-Path $targetRoot "setup-helper.mjs"
   if ($nodeCmd -and (Test-Path -LiteralPath $patchHelper)) {
     & node $patchHelper --check
@@ -374,14 +374,32 @@ if (Test-Path -LiteralPath (Join-Path $targetRoot ".git")) {
   Write-Host "OK      git post-merge hook installed ($hookPath)"
 }
 
-# 4. Patch upstream deepseek-acp options.js bug (reasoning category: model -> thought_level)
+# 4. Ensure deepseek-acp is >= 0.14.0 (auto-upgrade in install mode; warn only in -SkipInstall / post-merge)
 $patchHelper = Join-Path $targetRoot "setup-helper.mjs"
-if (-not $SkipInstall -and (Test-Path -LiteralPath $patchHelper) -and (Get-Command node -ErrorAction SilentlyContinue)) {
-  Write-Host ""
-  Write-Host "=== Step 3: Patching deepseek-acp upstream bug ==="
-  & node $patchHelper
-  if ($LASTEXITCODE -ne 0) {
-    $failures.Add("setup-helper") | Out-Null
+if ((Test-Path -LiteralPath $patchHelper) -and (Get-Command node -ErrorAction SilentlyContinue)) {
+  if (-not $SkipInstall) {
+    Write-Host ""
+    Write-Host "=== Step 3: Checking deepseek-acp version ==="
+    & node $patchHelper --check
+    if ($LASTEXITCODE -eq 2) {
+      Write-Host "UPGRADE deepseek-acp -> installing @latest..."
+      try {
+        npm install -g deepseek-acp@latest
+        if ($LASTEXITCODE -and $LASTEXITCODE -ne 0) {
+          throw "npm exited with code $LASTEXITCODE"
+        }
+        & node $patchHelper --check
+        if ($LASTEXITCODE -ne 0) { $failures.Add("deepseek-acp-upgrade") | Out-Null }
+      } catch {
+        Write-Warning "FAILED  deepseek-acp upgrade : $($_.Exception.Message)"
+        $failures.Add("deepseek-acp-upgrade") | Out-Null
+      }
+    } elseif ($LASTEXITCODE -ne 0) {
+      $failures.Add("setup-helper") | Out-Null
+    }
+  } else {
+    & node $patchHelper --check
+    $global:LASTEXITCODE = 0
   }
 }
 

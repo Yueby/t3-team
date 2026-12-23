@@ -7,7 +7,7 @@
 ## Phase 1: Install Required CLIs & Hardlinks
 
 1. Check whether this repo is already at `~/.agents/t3-team`.
-2. Run the bundled installer (it checks Node.js `>= 22.19.0`, installs any missing required CLIs: `@openai/codex`, `agy`, `@deepseek-ai/dsh`, `deepseek-acp` — `claude` is optional and never auto-installed — idempotently patches the upstream `deepseek-acp/lib/config/options.js` `category: 'model'` -> `'thought_level'` bug, copies files to `~/.agents/t3-team`, installs a `post-merge` git hook, injects the `t3-team` block (between `<!-- t3-team:begin/end -->` markers) into the agent global rules files without touching the rest of them, and creates `SKILL.md` hardlinks; `~/.claude` is synced only if Claude Code is present):
+2. Run the bundled installer (it checks Node.js `>= 22.19.0` — `^24.22.3 || >= 26.13.1` recommended for `@deepseek-ai/dsh@0.3+` — installs missing required CLIs: `@openai/codex`, `agy`, `@deepseek-ai/dsh`, `deepseek-acp >= 0.14.0` — `claude` is optional and never auto-installed — copies files to `~/.agents/t3-team`, installs a `post-merge` git hook, injects the `t3-team` block (between `<!-- t3-team:begin/end -->` markers) into the agent global rules files without touching the rest of them, and creates `SKILL.md` hardlinks; `~/.claude` is synced only if Claude Code is present):
    - **Windows (PowerShell)**:
      ```powershell
      powershell -ExecutionPolicy Bypass -File "$HOME\.agents\t3-team\install.ps1" -ConfigureT3
@@ -16,18 +16,16 @@
      ```bash
      chmod +x "$HOME/.agents/t3-team/install.sh" && "$HOME/.agents/t3-team/install.sh" --configure-t3
      ```
-3. Run the built-in doctor to verify CLIs, rules blocks, hardlinks, `deepseek-acp` patch, T3 settings, and search MCP reachability:
+3. Run the built-in doctor to verify CLIs, rules blocks, hardlinks, `deepseek-acp` version, T3 settings, and search MCP reachability:
    - Windows: `powershell -ExecutionPolicy Bypass -File "$HOME\.agents\t3-team\install.ps1" -Check`
    - macOS / Linux: `"$HOME/.agents/t3-team/install.sh" --check`
-4. If `node` is missing or `< 22.19.0`, help the user upgrade Node.js first (`deepseek-acp` requires `>= 22.19.0`) and re-run the installer. If `deepseek-acp` lives in a non-standard path, note `DEEPSEEK_ACP_BIN` overrides auto-discovery (the proxy already checks `npm root -g` automatically).
+4. If `node` is missing or `< 22.19.0` (`< 24.22.3` for `@deepseek-ai/dsh@0.3+`), help the user upgrade Node.js first and re-run the installer. If `deepseek-acp` lives in a non-standard path, note `DEEPSEEK_ACP_BIN` overrides auto-discovery (the proxy already checks `npm root -g` automatically).
 
 ---
 
 ## Phase 2: Configure DeepSeek Harness ACP & External Search MCPs in T3 Code
 
-`deepseek-acp` does **not** include built-in web/doc search tools. This pack solves that with `deepseek-acp-mcp-proxy.mjs`, which:
-- Injects every server in `~/.agents/t3-team/deepseek-mcp-servers.json` into ACP `session/new`, `session/load`, `session/resume`, and `session/fork` calls.
-- Normalizes DeepSeek's `reasoning` option category to `thought_level` so T3 Code displays reasoning effort controls properly.
+`deepseek-acp` does **not** include built-in web/doc search tools. This pack solves that with `deepseek-acp-mcp-proxy.mjs`, which injects every server in `~/.agents/t3-team/deepseek-mcp-servers.json` into ACP `session/new`, `session/load`, `session/resume`, and `session/fork` calls (while `deepseek-acp >= 0.14.0` natively handles `reasoning` `thought_level` categorization).
 
 ### 2.1 Configure T3 Code `settings.json`
 
@@ -71,6 +69,7 @@ Inspect T3 Code's settings file (`%USERPROFILE%\.t3\userdata\settings.json` on W
   - `DEEPSEEK_ACP_BIN`: override auto-discovered `deepseek-acp/lib/bin.js` path for `deepseek-acp-mcp-proxy.mjs`.
   - `DEEPSEEK_DISABLE_MCP`: comma-separated MCP names to temporarily disable (e.g. `exa,deepwiki`).
   - `DEEPSEEK_ACP_LSP_SERVERS`: custom LSP servers JSON (replaces default `typescript-language-server` / `pyright` / `gopls` / `rust-analyzer`).
+  - `DEEPSEEK_ACP_PROMPT_SUGGESTIONS`: set to `false` to disable the extra per-turn follow-up suggestion request in `deepseek-acp >= 0.14.0` (recommended for `@explorer` subagents to avoid extra billed calls).
 
 ### 2.3 Verify / Customize DSH Search MCPs (`deepseek-mcp-servers.json`)
 
@@ -80,7 +79,7 @@ Default read-only search MCPs mounted on `@explorer`:
 - `gh_grep` (`https://mcp.grep.app`) — literal code search across public GitHub repos
 - `exa` (`https://mcp.exa.ai/mcp`) — general web search & URL fetch
 
-**Critical `deepseek-acp` behavior**: `deepseek-acp` sets `failOnStartupError: true` on every mounted MCP server. If **any single endpoint** in `deepseek-mcp-servers.json` is unreachable or blocked on this machine's network, `@explorer` sessions will fail at `session/new`.
+**`deepseek-acp >= 0.14.0` MCP startup behavior**: `failOnStartupError` is `false` — an unreachable server reports a failed startup card and retries in the background instead of aborting `session/new`. Still, verify reachability and disable any blocked servers so `@explorer` starts cleanly:
 - Check reachability of the 4 URLs on this machine using `node ~/.agents/t3-team/setup-helper.mjs --check-mcp` (or `install.ps1 -Check` / `install.sh --check`).
 - If any endpoint is unreachable or the user prefers machine-local overrides / private API-key search MCPs (e.g., Tavily, Brave, SearXNG), put them in the **git-ignored** `~/.agents/t3-team/deepseek-mcp-servers.local.json` (merges by `name` over `deepseek-mcp-servers.json`, supports `"disabled": true` to turn off a base entry without touching git-tracked files). Supported `deepseek-acp` entry schemas:
   - **Streamable HTTP**: `{ "type": "http", "name": "...", "url": "https://...", "headers": [{ "name": "...", "value": "..." }] }`

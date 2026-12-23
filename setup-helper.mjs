@@ -1,9 +1,9 @@
 // Cross-platform helper called by install.ps1 / install.sh. Modes:
-//   (no flag)       patch upstream deepseek-acp options.js (--check = read-only)
+//   --check         verify deepseek-acp is installed and >= 0.14.0
 //   --check-mcp     handshake the search MCPs from deepseek-mcp-servers.json
 //   --check-t3      read-only check of T3 Code settings.json (DeepSeek Harness proxy, Pi launchArgs)
 //   --configure-t3  write those T3 Code settings (backs up settings.json first)
-// It edits only deepseek-acp and T3 Code's settings.json; it never modifies Pi itself.
+// It edits only T3 Code's settings.json; it never modifies deepseek-acp or Pi itself.
 import { spawnSync } from 'node:child_process'
 import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
@@ -14,59 +14,49 @@ import { loadExtraMcpServers, resolveDeepseekAcpBin } from './deepseek-acp-mcp-p
 const __dirname = dirname(fileURLToPath(import.meta.url))
 const args = new Set(process.argv.slice(2))
 
-// Match only the REASONING_OPTION block in deepseek-acp/lib/config/options.js
-const UNPATCHED_RE =
-  /(id:\s*REASONING_OPTION[\s\S]{0,240}?category:\s*['"])model(['"])/
-const PATCHED_RE =
-  /id:\s*REASONING_OPTION[\s\S]{0,240}?category:\s*['"]thought_level['"]/
+const MIN_DEEPSEEK_ACP_VERSION = '0.14.0'
 
-function resolveOptionsPath() {
-  const binPath = resolveDeepseekAcpBin()
-  return join(dirname(binPath), 'config', 'options.js')
+function compareSemver(a, b) {
+  const pa = String(a).replace(/^v/, '').split('-')[0].split('.').map(Number)
+  const pb = String(b).replace(/^v/, '').split('-')[0].split('.').map(Number)
+  for (let i = 0; i < 3; i++) {
+    const da = Number.isFinite(pa[i]) ? pa[i] : 0
+    const db = Number.isFinite(pb[i]) ? pb[i] : 0
+    if (da !== db) return da - db
+  }
+  return 0
 }
 
-function handlePatch({ checkOnly }) {
-  let optionsPath
+function handleCheckDeepseekAcp() {
+  let binPath
   try {
-    optionsPath = resolveOptionsPath()
+    binPath = resolveDeepseekAcpBin()
   } catch (err) {
     console.error(`FAIL    deepseek-acp not found: ${err?.message ?? err}`)
     return 1
   }
 
-  if (!existsSync(optionsPath)) {
-    console.error(`FAIL    options.js not found at ${optionsPath}`)
-    return 1
-  }
-
-  const content = readFileSync(optionsPath, 'utf8')
-  if (PATCHED_RE.test(content)) {
-    console.log(`OK      deepseek-acp options.js already fixed (${optionsPath})`)
+  const pkgPath = join(dirname(binPath), '..', 'package.json')
+  if (!existsSync(pkgPath)) {
+    console.log(`WARN    deepseek-acp found (${binPath}), but package.json missing`)
     return 0
   }
 
-  if (!UNPATCHED_RE.test(content)) {
-    console.log(
-      `WARN    deepseek-acp options.js has unexpected structure (upstream may have refactored): ${optionsPath}`,
-    )
-    return 0
-  }
-
-  if (checkOnly) {
+  try {
+    const pkg = JSON.parse(readFileSync(pkgPath, 'utf8'))
+    const ver = pkg.version || '0.0.0'
+    if (compareSemver(ver, MIN_DEEPSEEK_ACP_VERSION) >= 0) {
+      console.log(`OK      deepseek-acp v${ver} (>= ${MIN_DEEPSEEK_ACP_VERSION}) (${binPath})`)
+      return 0
+    }
     console.error(
-      `WARN    deepseek-acp options.js still has category:'model' bug (${optionsPath}) — run install script or node setup-helper.mjs`,
+      `WARN    deepseek-acp v${ver} < ${MIN_DEEPSEEK_ACP_VERSION} (${binPath}) — upgrade with 'npm install -g deepseek-acp@latest' (or re-run install without -SkipInstall)`,
     )
     return 2
+  } catch (err) {
+    console.error(`WARN    cannot read ${pkgPath}: ${err?.message ?? err}`)
+    return 2
   }
-
-  const backupPath = `${optionsPath}.orig.bak`
-  if (!existsSync(backupPath)) {
-    copyFileSync(optionsPath, backupPath)
-  }
-  const updated = content.replace(UNPATCHED_RE, '$1thought_level$2')
-  writeFileSync(optionsPath, updated, 'utf8')
-  console.log(`PATCHED deepseek-acp options.js (reasoning category: model -> thought_level) (${optionsPath})`)
-  return 0
 }
 
 async function handleCheckMcp() {
@@ -303,7 +293,7 @@ async function main() {
   if (args.has('--configure-t3')) {
     process.exit(handleConfigureT3({ checkOnly: false }))
   }
-  process.exit(handlePatch({ checkOnly: args.has('--check') }))
+  process.exit(handleCheckDeepseekAcp())
 }
 
 main()

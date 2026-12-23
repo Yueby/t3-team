@@ -143,39 +143,12 @@ function rewriteClientLine(line) {
   return line
 }
 
-// Fix upstream deepseek-acp bug where `reasoning` option advertises category: "model"
-// instead of "thought_level" (both in RPC responses and session/update notifications).
-function patchConfigOptions(opts) {
-  if (!Array.isArray(opts)) return false
-  let changed = false
-  for (const opt of opts) {
-    if (opt?.id === 'reasoning' && opt?.category === 'model') {
-      opt.category = 'thought_level'
-      changed = true
-    }
-  }
-  return changed
-}
-
-function rewriteAgentLine(line) {
-  if (!line.trim()) return line
-  try {
-    const msg = JSON.parse(line)
-    const changedResult = patchConfigOptions(msg?.result?.configOptions)
-    const changedUpdate = patchConfigOptions(msg?.params?.update?.configOptions)
-    if (changedResult || changedUpdate) return JSON.stringify(msg)
-  } catch {
-    // pass through non-JSON lines unchanged
-  }
-  return line
-}
-
 const isMain = process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))
 
 if (isMain) {
   const DEEPSEEK_ACP_BIN = resolveDeepseekAcpBin()
   const child = spawn(process.execPath, [DEEPSEEK_ACP_BIN, ...process.argv.slice(2)], {
-    stdio: ['pipe', 'pipe', 'inherit'],
+    stdio: ['pipe', 'inherit', 'inherit'],
     env: process.env,
   })
 
@@ -206,24 +179,6 @@ if (isMain) {
       inBuf = ''
     }
     child.stdin.end()
-  })
-
-  let outBuf = ''
-  child.stdout.setEncoding('utf8')
-  child.stdout.on('data', (chunk) => {
-    outBuf += chunk
-    const lines = outBuf.split('\n')
-    outBuf = lines.pop() ?? ''
-    for (const line of lines) {
-      const cleaned = line.endsWith('\r') ? line.slice(0, -1) : line
-      process.stdout.write(rewriteAgentLine(cleaned) + '\n')
-    }
-  })
-  child.stdout.on('end', () => {
-    if (outBuf.length > 0) {
-      process.stdout.write(rewriteAgentLine(outBuf) + '\n')
-      outBuf = ''
-    }
   })
 
   child.on('exit', (code, signal) => {

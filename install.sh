@@ -193,7 +193,7 @@ if [ "$CHECK_ONLY" -eq 1 ]; then
   fi
 
   echo ""
-  echo "=== Doctor: deepseek-acp patch, T3 settings & search MCPs ==="
+  echo "=== Doctor: deepseek-acp version, T3 settings & search MCPs ==="
   if command -v node >/dev/null 2>&1 && [ -f "$TARGET_ROOT/setup-helper.mjs" ]; then
     node "$TARGET_ROOT/setup-helper.mjs" --check || CHECK_FAIL=$((CHECK_FAIL + 1))
     node "$TARGET_ROOT/setup-helper.mjs" --check-t3 || CHECK_FAIL=$((CHECK_FAIL + 1))
@@ -256,9 +256,9 @@ if [ "$SKIP_INSTALL" -eq 0 ]; then
   ensure_tool "Antigravity CLI (agy)" "agy" "$HOME/.local/bin/agy" \
     "curl -fsSL https://antigravity.google/cli/install.sh | bash"
   ensure_tool "DeepSeek Harness (@deepseek-ai/dsh)" "dsh" "" \
-    "npm install -g @deepseek-ai/dsh"
+    "npm install -g @deepseek-ai/dsh@latest"
   ensure_tool "DeepSeek ACP (deepseek-acp)" "deepseek-acp" "" \
-    "npm install -g deepseek-acp"
+    "npm install -g deepseek-acp@latest"
   echo ""
 fi
 
@@ -322,10 +322,25 @@ EOF
   echo "OK      git post-merge hook installed ($TARGET_ROOT/.git/hooks/post-merge)"
 fi
 
-if [ "$SKIP_INSTALL" -eq 0 ] && [ -f "$TARGET_ROOT/setup-helper.mjs" ] && command -v node >/dev/null 2>&1; then
-  echo ""
-  echo "=== Step 3: Patching deepseek-acp upstream bug ==="
-  node "$TARGET_ROOT/setup-helper.mjs" || INSTALL_FAILURES+=("setup-helper")
+if [ -f "$TARGET_ROOT/setup-helper.mjs" ] && command -v node >/dev/null 2>&1; then
+  if [ "$SKIP_INSTALL" -eq 0 ]; then
+    echo ""
+    echo "=== Step 3: Checking deepseek-acp version ==="
+    rc=0
+    node "$TARGET_ROOT/setup-helper.mjs" --check || rc=$?
+    if [ "$rc" -eq 2 ]; then
+      echo "UPGRADE deepseek-acp -> installing @latest..."
+      if npm install -g deepseek-acp@latest; then
+        node "$TARGET_ROOT/setup-helper.mjs" --check || INSTALL_FAILURES+=("deepseek-acp-upgrade")
+      else
+        INSTALL_FAILURES+=("deepseek-acp-upgrade")
+      fi
+    elif [ "$rc" -ne 0 ]; then
+      INSTALL_FAILURES+=("setup-helper")
+    fi
+  else
+    node "$TARGET_ROOT/setup-helper.mjs" --check || true
+  fi
 fi
 
 if [ "$CONFIGURE_T3" -eq 1 ] && [ -f "$TARGET_ROOT/setup-helper.mjs" ] && command -v node >/dev/null 2>&1; then
