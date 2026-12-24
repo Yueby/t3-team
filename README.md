@@ -22,21 +22,23 @@ Clone this repo (or copy the folder) to the new machine, then paste this prompt 
 
 ## Roles
 
-Authoritative `providerInstanceId`, `model`, `target.options`, and `isolation` settings live in `SKILL.md` (edit the role table in `~/.agents/t3-team/SKILL.md` to swap models or providers — e.g. using Claude for `@oracle` if available — and hardlinks propagate automatically).
+The primary targets and difficulty matrix in `SKILL.md` define each role's provider, model, options, and isolation. For a permanent customization, keep both tables and the final retry targets consistent. After an editor replaces the file, rerun the installer with `-SkipInstall` or `--skip-install` to refresh the hardlinks.
 
 - `@explorer` (`roles/explorer.md`): Read-only external docs, GitHub repo/code search, web research (`context7`, `deepwiki`, `gh_grep`, `exa`), and broad unfamiliar codebase recon.
 - `@fixer` (`roles/fixer.md`): Bounded, well-defined implementation & tests.
 - `@designer` (`roles/designer.md`): Frontend UI/UX design, layout, styling, motion, visual review.
 - `@oracle` (`roles/oracle.md`): Architecture, hard debugging, independent code review (escalation).
 
+Each subtask starts from its role's Standard settings and can use Simple, Complex, or Exceptional settings based on scope, risk, and validation needs. The matrix in `SKILL.md` maps each tier to a primary model and effort. Explicit user overrides take priority. If focused validation still fails after two applied fixes for the same issue, a read-only `@oracle` diagnosis must yield an actionable finding before the third and final fix.
+
 ## Failover & Fallback
 
 Defined in `SKILL.md` ("Same-Driver Failover" and "Cross-Driver Fallback"):
 
 - **Same-driver multi-account rotation**: when a role's provider account fails (quota, rate limit, auth expired, session failed to start, repeated network errors), the orchestrator switches to another logged-in instance of the **same** provider (e.g. `antigravity` -> `antigravity_2`). The pool is derived at runtime from `orchestrator_capabilities` (same `driverKind`, `canRunChildTask: true`, no `constraints`); no extra instance names are hardcoded. To add an account, add and sign in to another instance of that provider in T3 Code settings.
-- **Cross-driver fallback (explicit list only)**: `@fixer` and `@designer` fall back to `pi` / `gemini-api/gemini-4-neon` (`thinking: high`), and `@oracle` falls back to `pi` / `gemini-api/gemini-4-carbon` (`thinking: high`), only after all instances of the role's primary driver failed with quota / rate-limit / auth errors. `@explorer` never switches provider automatically so it keeps DeepSeek Harness's search MCPs.
+- **Cross-driver fallback (explicit list only)**: after all instances of the role's primary driver fail with quota / credit / rate-limit / auth errors, `@fixer` uses `gemini-api/gemini-helium`, `@designer` uses `gemini-api/gemini-4-neon`, and `@oracle` uses `gemini-api/gemini-4-carbon` on `pi`, all with `thinking: high`. For legacy Pi catalogs without Helium, `@fixer` can use Neon with `thinking: high` and report the substitution. A failed Pi dispatch ends the fallback. `@explorer` keeps its DeepSeek Harness route and search MCPs.
 - **Pi runs without terminal extensions (orchestrator + fallback ready)**: `install.ps1 -ConfigureT3` / `install.sh --configure-t3` sets T3 Code's `pi` instance `launchArgs` to `--no-extensions` (keeps any extra args you already have and drops obsolete `--no-mcp` / `--no-skills` / `--no-context-files`), so Pi's terminal plugins (e.g. `pi-subagents`) never collide with T3 Code while MCP servers, project `AGENTS.md`, `~/.pi/agent/AGENTS.md` (with the managed `t3-team` block), and `~/.agents/skills/t3-team/SKILL.md` remain available. Terminal `pi` is unaffected. Pi itself and its `gemini-api` (and optional `deepseek-api`) model providers (`~/.pi/agent/models.json`) are machine-local; see `SETUP_WITH_AI.md` §2.5.
-- Every switch is reported in one line in the final summary. Rotation state is not persisted across threads.
+- If the Pi catalog is incomplete after a qualifying provider failure, verify the target with a focused Gemini lookup before substituting a legacy model. While the primary driver is exhausted, use each role's own Pi target even for diagnosis and the last retry. Report switches in the final summary. Rotation state is not persisted across threads.
 
 ## Install on a New Machine
 
@@ -58,15 +60,15 @@ Prerequisite: Node.js `>= 24.22.3` LTS (or `>= 26.13.1`) recommended (`@deepseek
      ```
      - `-ConfigureT3` — also back up and update `~/.t3/userdata/settings.json` for `acpRegistry_deepseek_harness` and `pi` `launchArgs`.
      - `-Check` — read-only doctor (checks Node, required CLIs + optional `claude`, rules blocks, skill hardlinks, `deepseek-acp` version, T3 settings, and search MCP reachability).
-     - `-SkipInstall` — only refresh hardlinks (auto-run on `git pull` via `post-merge` hook).
-     - `-LinkAntigravityMcp` — also hardlink `~/.gemini/config/mcp_config.json` into T3 Code's isolated Antigravity config directory.
+     - `-SkipInstall` — refresh rules, hardlinks, and the managed hook without installing CLIs.
+     - `-LinkAntigravityMcp` — share the global Antigravity MCP config with isolated instances. Existing independent configs are backed up beside the original as `mcp_config.json.bak.*`. Keep these backups private.
    - **macOS / Linux**:
      ```bash
-     chmod +x "$HOME/.agents/t3-team/install.sh" && "$HOME/.agents/t3-team/install.sh" --configure-t3
+     bash "$HOME/.agents/t3-team/install.sh" --configure-t3
      ```
      - `--configure-t3` — back up and update `~/.t3/userdata/settings.json`.
      - `--check` — read-only doctor.
-     - `--skip-install` — only refresh hardlinks.
+     - `--skip-install` — refresh rules, hardlinks, and the managed hook without installing CLIs.
 3. Configure providers & DeepSeek credentials in **T3 Code**:
    - First-time DeepSeek setup (never commit secrets to this repo):
      - Run `deepseek-acp --setup` in terminal and paste your DeepSeek API key (writes `DEEPSEEK_API_KEY` to `~/.dsh/.credentials.yaml`; note DSH 0.2+ gives `.credentials.yaml` priority over `DEEPSEEK_API_KEY` env var), **or** set `DEEPSEEK_API_KEY` in T3 Code -> DeepSeek Harness -> Environment.
@@ -82,7 +84,7 @@ Prerequisite: Node.js `>= 24.22.3` LTS (or `>= 26.13.1`) recommended (`@deepseek
 
 ## Managed Rules Blocks & Hardlinks
 
-`install.ps1` / `install.sh` keeps one single source of truth in `~/.agents/t3-team/`. Nothing is backed up: the repo is the source of truth, so edit `~/.agents/t3-team/` and push to GitHub.
+The installers sync from `~/.agents/t3-team/`. They preserve existing user-owned `post-merge` hooks. If a hook is preserved, run `install.ps1 -SkipInstall` or `bash install.sh --skip-install` after pulling updates. If markers are incomplete, duplicated, or out of order, the installer leaves the affected file unchanged. Repair the markers and rerun the sync.
 
 **Rules blocks** — each agent's own global prompt file is **not** replaced. Only the section between `<!-- t3-team:begin -->` and `<!-- t3-team:end -->` is owned by this pack and is rewritten from `T3_RULES.md` on every install / `git pull`. If a file has no markers yet, the block is appended (an old un-marked `## Multi-agent orchestration (T3 Code only)` section is replaced in place); a missing file is created with just the block. Anything else in these files is yours and is never touched:
 
@@ -99,3 +101,7 @@ Prerequisite: Node.js `>= 24.22.3` LTS (or `>= 26.13.1`) recommended (`@deepseek
   - `~/.agents/skills/t3-team/SKILL.md`
   - `~/.gemini/config/skills/t3-team/SKILL.md`
   - `~/.claude/skills/t3-team/SKILL.md` *(optional — synced only when `claude` CLI or `~/.claude` exists)*
+
+## Regression tests
+
+From the repository root, run `node --test` on Windows and on a Unix host. The tests use temporary homes and synthetic credentials. The HTTP checks exercise JSON and event streams without calling public services. Platform-specific cases run on their corresponding hosts.

@@ -5,9 +5,9 @@
 //   --configure-t3  write those T3 Code settings (backs up settings.json first)
 // It edits only T3 Code's settings.json; it never modifies deepseek-acp or Pi itself.
 import { spawnSync } from 'node:child_process'
-import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { accessSync, constants, copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { basename, dirname, isAbsolute, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { loadExtraMcpServers, resolveDeepseekAcpBin } from './deepseek-acp-mcp-proxy.mjs'
 
@@ -31,15 +31,17 @@ function handleCheckDeepseekAcp() {
   let binPath
   try {
     binPath = resolveDeepseekAcpBin()
-  } catch (err) {
-    console.error(`FAIL    deepseek-acp not found: ${err?.message ?? err}`)
+    if (!statSync(binPath).isFile()) throw new Error()
+    accessSync(binPath, constants.R_OK)
+  } catch {
+    console.error('FAIL    deepseek-acp not found. Check DEEPSEEK_ACP_BIN or npm global installation.')
     return 1
   }
 
   const pkgPath = join(dirname(binPath), '..', 'package.json')
   if (!existsSync(pkgPath)) {
-    console.log(`WARN    deepseek-acp found (${binPath}), but package.json missing`)
-    return 0
+    console.error('FAIL    Cannot verify deepseek-acp version. Missing package.json.')
+    return 1
   }
 
   try {
@@ -53,14 +55,58 @@ function handleCheckDeepseekAcp() {
       `WARN    deepseek-acp v${ver} < ${MIN_DEEPSEEK_ACP_VERSION} (${binPath}) — upgrade with 'npm install -g deepseek-acp@latest' (or re-run install without -SkipInstall)`,
     )
     return 2
-  } catch (err) {
-    console.error(`WARN    cannot read ${pkgPath}: ${err?.message ?? err}`)
+  } catch {
+    console.error('WARN    cannot read deepseek-acp package.json')
     return 2
   }
 }
 
+const nonempty = value => typeof value === 'string' && value.trim().length > 0
+const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value)
+
+function initialized(message) {
+  const result = message?.result
+  return message?.jsonrpc === '2.0' && message.id === 1 && !('error' in message) &&
+    nonempty(result?.protocolVersion) && isObject(result.capabilities) &&
+    nonempty(result.serverInfo?.name) && nonempty(result.serverInfo.version)
+}
+
+async function checkInitializeResponse(response) {
+  const sse = /^text\/event-stream\b/i.test(response.headers.get('content-type') || '')
+  const decoder = new TextDecoder()
+  let buffer = ''
+  let size = 0
+  // Early return cancels the response iterator even if the SSE connection stays open.
+  for await (const chunk of response.body) {
+    size += chunk.length
+    if (size > 1024 * 1024) return false
+    buffer += decoder.decode(chunk, { stream: true })
+    if (!sse) continue
+    const events = buffer.split(/\r?\n\r?\n/)
+    buffer = events.pop()
+    for (const event of events) {
+      const data = Array.from(event.matchAll(/^data: ?(.*)$/gm), match => match[1]).join('\n')
+      if (!data.trim()) continue
+      const message = JSON.parse(data)
+      if (message?.id === 1 && !message.method) return initialized(message)
+    }
+  }
+  return !sse && initialized(JSON.parse(buffer + decoder.decode()))
+}
+
+function validPairs(pairs) {
+  return pairs === undefined || (Array.isArray(pairs) &&
+    pairs.every(pair => nonempty(pair?.name) && typeof pair.value === 'string'))
+}
+
 async function handleCheckMcp() {
-  const servers = loadExtraMcpServers()
+  let servers
+  try {
+    servers = loadExtraMcpServers({ strict: true })
+  } catch {
+    console.error('FAIL    Missing or invalid MCP configuration. Check the base and local JSON arrays.')
+    return 1
+  }
   if (servers.length === 0) {
     console.log('WARN    No active MCP servers configured in deepseek-mcp-servers.json')
     return 0
@@ -78,8 +124,17 @@ async function handleCheckMcp() {
   let failures = 0
   await Promise.all(
     servers.map(async (server) => {
-      if (server.type !== 'http' || !server.url) {
-        console.log(`OK      MCP ${server.name} (stdio: ${server.command})`)
+      const name = /^[\w.-]+$/.test(server.name) ? server.name : '(custom)'
+      if ((!server.type || server.type === 'stdio') && !('url' in server) && nonempty(server.command) &&
+          (server.args === undefined || (Array.isArray(server.args) && server.args.every(v => typeof v === 'string'))) &&
+          validPairs(server.env)) {
+        console.log(`NOTE    MCP ${name} stdio not probed`)
+        return
+      }
+      if (server.type !== 'http' || !nonempty(server.url) || !/^https?:\/\//i.test(server.url) ||
+          !URL.canParse(server.url) || !validPairs(server.headers)) {
+        failures += 1
+        console.error(`FAIL    MCP ${name} invalid configuration`)
         return
       }
       const headers = {
@@ -99,21 +154,16 @@ async function handleCheckMcp() {
           body: initPayload,
           signal: AbortSignal.timeout(8000),
         })
-        const ms = Date.now() - t0
-        await res.body?.cancel?.()
-        if (res.status >= 200 && res.status < 500) {
-          console.log(`OK      MCP ${server.name} handshake HTTP ${res.status} (${ms}ms) -> ${server.url}`)
+        if (!res.ok) await res.body?.cancel()
+        if (res.ok && await checkInitializeResponse(res)) {
+          console.log(`OK      MCP ${name} initialized HTTP ${res.status} (${Date.now() - t0}ms)`)
         } else {
           failures += 1
-          console.error(
-            `FAIL    MCP ${server.name} returned HTTP ${res.status} (${ms}ms) -> ${server.url}`,
-          )
+          console.error(`FAIL    MCP ${name} initialization failed (HTTP ${res.status})`)
         }
-      } catch (err) {
+      } catch {
         failures += 1
-        console.error(
-          `FAIL    MCP ${server.name} unreachable (${err?.name ?? 'Error'}: ${err?.message ?? err}) -> ${server.url}`,
-        )
+        console.error(`FAIL    MCP ${name} unreachable, timed out, or invalid response`)
       }
     }),
   )
@@ -143,8 +193,7 @@ function hasPiBinary() {
 
 // Lightweight zero-dependency reader for custom provider names under `llm-pi-ai.providers`
 // in `~/.dsh/deepseek-acp/settings.yaml`.
-function readDshAcpCustomProviders() {
-  const dshHome = process.env.DSH_HOME || join(homedir(), '.dsh')
+function readDshAcpCustomProviders(dshHome) {
   const file = join(dshHome, 'deepseek-acp', 'settings.yaml')
   if (!existsSync(file)) return []
   try {
@@ -190,6 +239,32 @@ function readDshAcpCustomProviders() {
   }
 }
 
+function hasCredential(file) {
+  try {
+    const raw = readFileSync(file, 'utf8').match(/^\s*DEEPSEEK_API_KEY[ \t]*:([^\r\n]*)/m)?.[1]
+    const value = raw?.replace(/(^|\s)#.*$/, '').trim()
+    if (!value || /^(?:null|~|\[\]|\{\})$/i.test(value)) return false
+    if (/^['"]/.test(value)) return value.at(-1) === value[0] && nonempty(value.slice(1, -1))
+    return true
+  } catch {
+    return false
+  }
+}
+
+function validProxyCommand(config, proxyPath) {
+  const node = config?.commandPath
+  const script = config?.commandArgs?.[0]
+  try {
+    if (!Array.isArray(config.commandArgs) || !isAbsolute(node) || !isAbsolute(script) ||
+        !/^node(?:\.exe)?$/i.test(basename(node))) return false
+    accessSync(node, constants.X_OK)
+    accessSync(script, constants.R_OK)
+    return statSync(node).isFile() && statSync(script).isFile() && realpathSync(script) === realpathSync(proxyPath)
+  } catch {
+    return false
+  }
+}
+
 function handleConfigureT3({ checkOnly }) {
   const settingsPath = getT3SettingsPath()
   const proxyPath = join(__dirname, 'deepseek-acp-mcp-proxy.mjs')
@@ -207,21 +282,21 @@ function handleConfigureT3({ checkOnly }) {
   if (existsSync(settingsPath)) {
     try {
       data = JSON.parse(readFileSync(settingsPath, 'utf8'))
-    } catch (err) {
-      console.error(`FAIL    Cannot parse ${settingsPath}: ${err?.message ?? err}`)
+    } catch {
+      console.error(`FAIL    Cannot parse ${settingsPath}`)
       return 1
     }
   }
 
   const inst = data?.providerInstances?.acpRegistry_deepseek_harness
-  const currentArgs = Array.isArray(inst?.config?.commandArgs) ? inst.config.commandArgs : []
-  const isConfigured =
-    inst?.enabled !== false &&
-    currentArgs.some((a) => typeof a === 'string' && a.endsWith('deepseek-acp-mcp-proxy.mjs'))
+  const envEntries = Array.isArray(inst?.environment) ? inst.environment : []
+  const instanceEnv = name => envEntries.find(e => e?.name === name)?.value
+  const instanceHome = instanceEnv('DSH_HOME')
+  const dshHome = nonempty(instanceHome) ? instanceHome : process.env.DSH_HOME || join(homedir(), '.dsh')
 
   if (checkOnly) {
     let status = 0
-    if (isConfigured) {
+    if (inst?.enabled !== false && validProxyCommand(inst?.config, proxyPath)) {
       console.log(`OK      T3 Code settings points DeepSeek Harness to proxy (${settingsPath})`)
     } else {
       console.error(
@@ -231,30 +306,26 @@ function handleConfigureT3({ checkOnly }) {
     }
 
     // Check DSH credentials & T3 provider environment variable names (never log secret values)
-    const dshHome = process.env.DSH_HOME || join(homedir(), '.dsh')
-    const credPath = join(dshHome, '.credentials.yaml')
-    const hasCredKey =
-      existsSync(credPath) && /^\s*DEEPSEEK_API_KEY\s*:/m.test(readFileSync(credPath, 'utf8'))
-    const envEntries = Array.isArray(inst?.environment) ? inst.environment : []
-    const envNames = envEntries.map((e) => e?.name).filter(Boolean)
-    const hasT3Key = envNames.includes('DEEPSEEK_API_KEY')
-    const hasProcessKey = Boolean(process.env.DEEPSEEK_API_KEY)
+    const hasCredKey = hasCredential(join(dshHome, '.credentials.yaml'))
+    const envNames = envEntries.map(e => e?.name).filter(name => /^[A-Za-z_][A-Za-z0-9_]*$/.test(name))
+    const hasT3Key = nonempty(instanceEnv('DEEPSEEK_API_KEY'))
+    const hasProcessKey = nonempty(process.env.DEEPSEEK_API_KEY)
 
     if (envNames.length > 0) {
       console.log(`OK      T3 DeepSeek Harness env vars: ${envNames.join(', ')}`)
     }
     if (hasCredKey) {
-      console.log(`OK      DSH credentials has DEEPSEEK_API_KEY (${credPath})`)
+      console.log('OK      DSH credentials has DEEPSEEK_API_KEY')
       if (hasT3Key) {
         console.log(
-          `NOTE    Both ${credPath} and T3 env define DEEPSEEK_API_KEY (DSH 0.2 prefers .credentials.yaml)`,
+          'NOTE    Both DSH credentials and T3 env define DEEPSEEK_API_KEY (DSH 0.2 prefers .credentials.yaml)',
         )
       }
     } else if (hasT3Key || hasProcessKey) {
       console.log('OK      DEEPSEEK_API_KEY provided via environment')
     } else {
       console.error(
-        `WARN    No DEEPSEEK_API_KEY found in ${credPath} or T3 settings environment — run 'deepseek-acp --setup' or set DEEPSEEK_API_KEY / DEEPSEEK_BASE_URL in T3 Code UI`,
+        `WARN    No DEEPSEEK_API_KEY found in DSH credentials or T3 settings environment — run 'deepseek-acp --setup' or set DEEPSEEK_API_KEY / DEEPSEEK_BASE_URL in T3 Code UI`,
       )
       status = status || 2
     }
@@ -270,7 +341,7 @@ function handleConfigureT3({ checkOnly }) {
       const missing = PI_REQUIRED_FLAGS.filter((f) => !piTokens.includes(f))
       const obsolete = PI_OBSOLETE_FLAGS.filter((f) => piTokens.includes(f))
       if (missing.length === 0 && obsolete.length === 0) {
-        console.log(`OK      T3 Code Pi launchArgs (${piTokens.join(' ')})`)
+        console.log('OK      T3 Code Pi launchArgs (--no-extensions)')
       } else {
         const problems = []
         if (missing.length > 0) problems.push(`missing ${missing.join(' ')}`)
@@ -304,17 +375,17 @@ function handleConfigureT3({ checkOnly }) {
     })
   }
   if (!prevEnv.some((e) => e?.name === 'DEEPSEEK_ACP_PROVIDER')) {
-    const customProviders = readDshAcpCustomProviders()
+    const customProviders = readDshAcpCustomProviders(dshHome)
     if (customProviders.length === 1) {
       prevEnv.push({
         name: 'DEEPSEEK_ACP_PROVIDER',
         value: customProviders[0],
         sensitive: false,
       })
-      console.log(`SET     DEEPSEEK_ACP_PROVIDER=${customProviders[0]} (from ~/.dsh/deepseek-acp/settings.yaml)`)
+      console.log('SET     DEEPSEEK_ACP_PROVIDER from the DSH profile')
     } else if (customProviders.length > 1) {
       console.log(
-        `NOTE    Multiple custom providers in ~/.dsh/deepseek-acp/settings.yaml (${customProviders.join(', ')}); set DEEPSEEK_ACP_PROVIDER manually if desired`,
+        'NOTE    Multiple custom providers in the DSH profile. Set DEEPSEEK_ACP_PROVIDER manually if desired.',
       )
     }
   }
@@ -346,7 +417,7 @@ function handleConfigureT3({ checkOnly }) {
       enabled: prevPi.enabled ?? true,
       config: { ...prevConfig, launchArgs: tokens.join(' ') },
     }
-    console.log(`UPDATED T3 Code Pi launchArgs: ${tokens.join(' ')}`)
+    console.log('UPDATED T3 Code Pi launchArgs (--no-extensions)')
   } else {
     console.log('NOTE    pi CLI not found; skipped Pi launchArgs (install Pi, then re-run --configure-t3)')
   }
@@ -369,4 +440,7 @@ async function main() {
   process.exit(handleCheckDeepseekAcp())
 }
 
-main()
+main().catch(() => {
+  console.error('FAIL    Cannot complete t3-team setup. Check configuration and file permissions.')
+  process.exitCode = 1
+})

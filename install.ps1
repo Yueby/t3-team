@@ -68,6 +68,13 @@ $tools = @(
   @{ Label = "DeepSeek ACP (deepseek-acp)"; Cmd = "deepseek-acp"; Fallbacks = @(); Optional = $false; Installer = { npm install -g deepseek-acp@latest } }
 )
 
+function Test-SameFile {
+  param([string]$LinkPath, [string]$TargetPath)
+  # Equal contents can belong to separate sets of hardlinks after a git checkout.
+  & node -e 'const fs = require(''node:fs''); const [a,b] = process.argv.slice(1).map(p => fs.lstatSync(p,{bigint:true})); process.exit(a.isFile() && b.isFile() && a.dev === b.dev && a.ino === b.ino ? 0 : 1)' $LinkPath $TargetPath
+  return $LASTEXITCODE -eq 0
+}
+
 function Test-HardLinkMatch {
   param(
     [Parameter(Mandatory = $true)][string]$LinkPath,
@@ -77,14 +84,11 @@ function Test-HardLinkMatch {
     Write-Host "FAIL    missing $LinkPath"
     return $false
   }
-  $existing = Get-Item -LiteralPath $LinkPath -Force
-  $targetHash = (Get-FileHash -LiteralPath $TargetPath -Algorithm SHA256).Hash
-  $existingHash = (Get-FileHash -LiteralPath $LinkPath -Algorithm SHA256).Hash
-  if ($existing.LinkType -eq "HardLink" -and $existingHash -eq $targetHash) {
+  if ((Get-Command node -ErrorAction SilentlyContinue) -and (Test-SameFile $LinkPath $TargetPath)) {
     Write-Host "OK      hardlink $LinkPath"
     return $true
   }
-  Write-Host "FAIL    not linked or stale ($($existing.LinkType)) $LinkPath"
+  Write-Host "FAIL    not linked or stale $LinkPath"
   return $false
 }
 
@@ -94,6 +98,7 @@ function Test-HardLinkMatch {
 $BlockBegin = "<!-- t3-team:begin -->"
 $BlockEnd = "<!-- t3-team:end -->"
 $LegacyHeading = "## Multi-agent orchestration (T3 Code only)"
+$hookContent = "#!/bin/sh`n# Auto re-sync t3-team hardlinks after git pull`npowershell -ExecutionPolicy Bypass -File `"`$HOME/.agents/t3-team/install.ps1`" -SkipInstall`n"
 
 function Get-ManagedBlock {
   param([Parameter(Mandatory = $true)][string]$SourcePath)
@@ -101,14 +106,21 @@ function Get-ManagedBlock {
   return "$BlockBegin`n$body`n$BlockEnd"
 }
 
+function Test-ManagedMarkers {
+  param([string]$Text)
+  $markers = [regex]::Matches($Text, "(?m)^<!-- t3-team:(begin|end) -->$")
+  return ($markers.Count -eq 0 -or ($markers.Count -eq 2 -and
+    $markers[0].Value -ceq $BlockBegin -and $markers[1].Value -ceq $BlockEnd))
+}
+
 function Get-ManagedRulesText {
   param([string]$Text, [string]$Block)
-  $m = [regex]::Match($Text, [regex]::Escape($BlockBegin) + "[\s\S]*?" + [regex]::Escape($BlockEnd))
+  $m = [regex]::Match($Text, "(?m)^" + [regex]::Escape($BlockBegin) + "$[\s\S]*?^" + [regex]::Escape($BlockEnd) + "$")
   if ($m.Success) {
     return $Text.Substring(0, $m.Index) + $Block + $Text.Substring($m.Index + $m.Length)
   }
   # Legacy (pre-marker) install: replace only the old orchestration section.
-  $legacy = [regex]::Match($Text, "(?m)^" + [regex]::Escape($LegacyHeading) + "[ \t]*\n[\s\S]*?(?=^## |\z)")
+  $legacy = [regex]::Match($Text, "(?m)^" + [regex]::Escape($LegacyHeading) + "[ \t]*\n[\s\S]*?(?=^##? |\z)")
   if ($legacy.Success) {
     $tail = $Text.Substring($legacy.Index + $legacy.Length)
     $sep = if ($tail.Length -gt 0) { "`n`n" } else { "`n" }
@@ -131,6 +143,7 @@ function Set-ManagedRules {
   $existing = if ($exists) { [System.IO.File]::ReadAllText($Path) } else { "" }
   $crlf = $existing.Contains("`r`n")
   $text = $existing.Replace("`r`n", "`n")
+  if (-not (Test-ManagedMarkers $text)) { throw "Invalid t3-team markers, leaving $Path unchanged." }
   $updated = Get-ManagedRulesText -Text $text -Block $Block
   if ($exists -and $updated -ceq $text) {
     Write-Host "OK      (t3-team block up to date) $Path"
@@ -138,7 +151,7 @@ function Set-ManagedRules {
   }
   if ($crlf) { $updated = $updated.Replace("`n", "`r`n") }
   # Write to a temp file and move over the original: this also detaches any legacy hardlink.
-  $tmp = "$Path.t3tmp"
+  $tmp = "$Path.t3tmp.$([guid]::NewGuid())"
   [System.IO.File]::WriteAllText($tmp, $updated, (New-Object System.Text.UTF8Encoding($false)))
   Move-Item -LiteralPath $tmp -Destination $Path -Force
   Write-Host "UPDATE  t3-team block in $Path"
@@ -154,7 +167,7 @@ function Test-ManagedRules {
     return $false
   }
   $text = [System.IO.File]::ReadAllText($Path).Replace("`r`n", "`n")
-  if ($text.Contains($Block)) {
+  if ((Test-ManagedMarkers $text) -and $text.Contains($Block)) {
     Write-Host "OK      t3-team block $Path"
     return $true
   }
@@ -220,10 +233,11 @@ if ($Check) {
 
   $hookPath = Join-Path $targetRoot ".git\hooks\post-merge"
   if (Test-Path -LiteralPath (Join-Path $targetRoot ".git")) {
-    if (Test-Path -LiteralPath $hookPath) {
+    if ((Test-Path -LiteralPath $hookPath -PathType Leaf) -and
+        [System.IO.File]::ReadAllText($hookPath).Replace("`r`n", "`n") -ceq $hookContent) {
       Write-Host "OK      git post-merge hook ($hookPath)"
     } else {
-      Write-Host "WARN    git post-merge hook missing ($hookPath)"
+      Write-Host "WARN    no t3-team post-merge hook. Run install.ps1 -SkipInstall after updates."
     }
   }
 
@@ -320,38 +334,53 @@ if ($scriptDir.TrimEnd('\') -ine $targetRoot.TrimEnd('\')) {
     "deepseek-mcp-servers.json",
     "setup-helper.mjs",
     "install.ps1",
-    "install.sh",
-    "roles"
+    "install.sh"
   )
   foreach ($item in $items) {
     $srcItem = Join-Path $scriptDir $item
     if (Test-Path -LiteralPath $srcItem) {
-      Copy-Item -LiteralPath $srcItem -Destination (Join-Path $targetRoot $item) -Recurse -Force
+      Copy-Item -LiteralPath $srcItem -Destination (Join-Path $targetRoot $item) -Force
     }
   }
+  $destRoles = Join-Path $targetRoot "roles"
+  New-Item -ItemType Directory -Force -Path $destRoles | Out-Null
+  Get-ChildItem -LiteralPath (Join-Path $scriptDir "roles") -File -Filter "*.md" |
+    Copy-Item -Destination $destRoles -Force
 }
 
 function Set-SafeHardLink {
   param(
     [Parameter(Mandatory = $true)][string]$LinkPath,
-    [Parameter(Mandatory = $true)][string]$TargetPath
+    [Parameter(Mandatory = $true)][string]$TargetPath,
+    [switch]$BackupExisting
   )
   $parent = Split-Path -Parent $LinkPath
   if (-not (Test-Path -LiteralPath $parent)) {
     New-Item -ItemType Directory -Force -Path $parent | Out-Null
   }
-  $targetHash = (Get-FileHash -LiteralPath $TargetPath -Algorithm SHA256).Hash
-  if (Test-Path -LiteralPath $LinkPath) {
-    $existing = Get-Item -LiteralPath $LinkPath -Force
-    $existingHash = (Get-FileHash -LiteralPath $LinkPath -Algorithm SHA256).Hash
-    if ($existing.LinkType -eq "HardLink" -and $existingHash -eq $targetHash) {
-      Write-Host "OK      (already linked) $LinkPath"
-      return
-    }
-    # No backup: t3-team files are versioned in git; stale links are simply replaced.
-    Remove-Item -LiteralPath $LinkPath -Force
+  $exists = Test-Path -LiteralPath $LinkPath
+  if ($exists -and (Test-SameFile $LinkPath $TargetPath)) {
+    Write-Host "OK      (already linked) $LinkPath"
+    return
   }
-  New-Item -ItemType HardLink -Path $LinkPath -Target $TargetPath | Out-Null
+  $tmp = "$LinkPath.t3tmp.$([guid]::NewGuid())"
+  try {
+    New-Item -ItemType HardLink -Path $tmp -Target $TargetPath | Out-Null
+    if (-not (Test-SameFile $tmp $TargetPath)) { throw "Could not verify hardlink $tmp" }
+    if ($exists) {
+      if ($BackupExisting) {
+        $backup = "$LinkPath.bak.$([guid]::NewGuid())"
+        [System.IO.File]::Replace($tmp, $LinkPath, $backup)
+        Write-Host "BACKUP  $backup"
+      } else {
+        [System.IO.File]::Replace($tmp, $LinkPath, [NullString]::Value)
+      }
+    } else {
+      [System.IO.File]::Move($tmp, $LinkPath)
+    }
+  } finally {
+    if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Force }
+  }
   Write-Host "LINK    $LinkPath -> $TargetPath"
 }
 
@@ -376,9 +405,14 @@ $gitHooksDir = Join-Path $targetRoot ".git\hooks"
 if (Test-Path -LiteralPath (Join-Path $targetRoot ".git")) {
   New-Item -ItemType Directory -Force -Path $gitHooksDir | Out-Null
   $hookPath = Join-Path $gitHooksDir "post-merge"
-  $hookContent = "#!/bin/sh`n# Auto re-sync t3-team hardlinks after git pull`npowershell -ExecutionPolicy Bypass -File `"`$HOME/.agents/t3-team/install.ps1`" -SkipInstall`n"
-  [System.IO.File]::WriteAllText($hookPath, $hookContent, (New-Object System.Text.UTF8Encoding($false)))
-  Write-Host "OK      git post-merge hook installed ($hookPath)"
+  if (Test-Path -LiteralPath $hookPath) {
+    if ([System.IO.File]::ReadAllText($hookPath).Replace("`r`n", "`n") -cne $hookContent) {
+      Write-Warning "Preserving existing post-merge hook. Run install.ps1 -SkipInstall after updates."
+    }
+  } else {
+    [System.IO.File]::WriteAllText($hookPath, $hookContent, (New-Object System.Text.UTF8Encoding($false)))
+    Write-Host "OK      git post-merge hook installed ($hookPath)"
+  }
 }
 
 # 4. Ensure deepseek-acp is >= 0.14.0 (auto-upgrade in install mode; warn only in -SkipInstall / post-merge)
@@ -428,7 +462,7 @@ if ($LinkAntigravityMcp) {
     Get-ChildItem -LiteralPath $agBase -Directory -Force | ForEach-Object {
       $cfgDir = Join-Path $_.FullName "config"
       if (Test-Path -LiteralPath $cfgDir) {
-        Set-SafeHardLink -LinkPath (Join-Path $cfgDir "mcp_config.json") -TargetPath $globalMcp
+        Set-SafeHardLink -LinkPath (Join-Path $cfgDir "mcp_config.json") -TargetPath $globalMcp -BackupExisting
       }
     }
   } else {

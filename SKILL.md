@@ -21,9 +21,9 @@ description: >-
 
 You are the Orchestrator (whichever provider/model the user chose for the top-level T3 Code thread): plan, delegate, monitor, reconcile, and verify.
 
-Follow T3 Code's tool-selection rules: use `delegate_task` for specialist targets requiring a different provider, additional `target.options`, `worktree` isolation, or an explicit request for `delegate_task`; when native delegation is required and sufficient, pass the same role prompt and self-contained brief. Same-model routing never transfers specialist work back to the orchestrator. Call `orchestrator_capabilities` once per thread before your first `delegate_task`. Dispatch each specialist role using the exact `target` and `role` below (do **not** silently switch to a *different provider driver* if one is unavailable; report it to the user. Switching between instances of the *same* driver follows "Same-Driver Failover" below; the only allowed cross-driver switches are the ones listed in "Cross-Driver Fallback" below):
+Follow T3 Code's tool-selection rules: use `delegate_task` for specialist targets requiring a different provider, additional `target.options`, `worktree` isolation, or an explicit request for `delegate_task`; when native delegation is required and sufficient, pass the same role prompt and self-contained brief. Same-model routing never transfers specialist work back to the orchestrator. Call `orchestrator_capabilities` once per thread before your first `delegate_task`. The table gives each role's Standard primary target. Use the difficulty matrix below for automatic adjustments. Report unavailable providers and follow the failover rules below for any automatic rotation or fallback.
 
-| Role | `delegate_task.role` | `providerInstanceId` | `model` | `target.options` | `isolation` | Role prompt file |
+| Role | `delegate_task.role` | `providerInstanceId` | Standard `model` | Standard `target.options` | `isolation` | Role prompt file |
 |---|---|---|---|---|---|---|
 | `@explorer` | `research` | `acpRegistry_deepseek_harness` | `deepseek-flash` *(or `<provider>::<flash-model>`)* | `{"reasoning":"low","sandbox":"read-only"}` | `shared` | `~/.agents/t3-team/roles/explorer.md` |
 | `@fixer` | `implementation` | `codex` | `gpt-6.2-sol` | `{"reasoningEffort":"medium","serviceTier":"priority"}` | `shared` (parallel writers: `worktree`) | `~/.agents/t3-team/roles/fixer.md` |
@@ -31,11 +31,30 @@ Follow T3 Code's tool-selection rules: use `delegate_task` for specialist target
 | `@oracle` | `review` | `codex` | `gpt-6.3-astra` | `{"reasoningEffort":"high","serviceTier":"priority"}` | `shared` (read-only) | `~/.agents/t3-team/roles/oracle.md` |
 
 - Because a fresh specialist child (`delegate_task` or native subagent) starts without the role prompt (and `delegate_task` receives **only `task`** with no parent history), always read the role's prompt file (`~/.agents/t3-team/roles/<role>.md`) and prepend its role instructions at the top of the prompt, followed by the structured task brief.
-- For `@explorer`, resolve the exact model id on `acpRegistry_deepseek_harness` from `orchestrator_capabilities` in priority order: (1) if any custom provider route (not `deepseek-official::*`) is present, never fall back to `deepseek-official` — pick `<custom>::deepseek-flash` if present, otherwise the custom route whose id contains `flash` (e.g. `<custom>::deepseek-v4.1-flash-1214`) or the sole custom model; (2) if no custom provider route exists, use `deepseek-flash` or `deepseek-official::deepseek-flash` (or the closest official `flash` model if renamed). Always pass `"sandbox":"read-only"`, and include `"reasoning":"low"` only when that model exposes a `reasoning` option; if substituting a non-`deepseek-flash` id, state the chosen model id in the final summary.
-- Codex roles (`@fixer` on `gpt-6.2-sol`, `@oracle` on `gpt-6.3-astra`) use `serviceTier: priority` (Codex fast mode). Priority is not charged extra until 2027-01-01; on or after that date use `serviceTier: default` unless the user says otherwise. Keep `@fixer` briefs goal-first with explicit scope so `gpt-6.2-sol` executes cleanly; keep `@oracle` at `reasoningEffort: high` unless the user explicitly asks to escalate higher.
+- For `@explorer`, resolve the exact model id on `acpRegistry_deepseek_harness` from `orchestrator_capabilities` in priority order: (1) if any custom provider route (not `deepseek-official::*`) is present, never fall back to `deepseek-official` — pick `<custom>::deepseek-flash` if present, otherwise the custom route whose id contains `flash` (e.g. `<custom>::deepseek-v4.1-flash-1214`) or the sole custom model; (2) if no custom provider route exists, use `deepseek-flash` or `deepseek-official::deepseek-flash` (or the closest official `flash` model if renamed). Always pass `"sandbox":"read-only"`. For a custom Flash route without a `reasoning` option, omit that option when selecting effort automatically. If substituting a non-`deepseek-flash` id, state the chosen model id in the final summary.
+- Codex roles use `serviceTier: priority` (Codex fast mode) until 2027-01-01, when priority pricing changes. On or after that date use `serviceTier: default` unless the user says otherwise. Keep `@fixer` briefs goal-first with explicit scope.
 - When the user explicitly names a role with `@explorer` / `@fixer` / `@designer` / `@oracle`, treat it as a direct instruction to delegate that part of the work to that role.
-- If the user asks for a different thinking level or model for a specific run, override `target.model` / `target.options` accordingly.
+- Explicit user model and effort overrides take priority on every dispatch, including retries and failover. If the requested setting is unsupported or its support cannot be verified, stop and report it.
 - The `providerInstanceId` in the table is the role's **primary** instance. The user may have logged in several accounts of the same provider (e.g. `antigravity`, `antigravity_2`, ...); see "Same-Driver Failover".
+
+### Difficulty per subtask
+
+After choosing the role and scope, assess each subtask before dispatch. Consider brief clarity, coupling, risk, reasoning depth, validation difficulty, and prior failed fixes. File count alone cannot determine a tier.
+
+- **Simple** — Clear, reversible work with a known answer or change, little coupling, and a direct check.
+- **Standard (default)** — A bounded brief with routine investigation or implementation and focused validation.
+- **Complex** — Significant ambiguity, coupled behavior, or multiple plausible causes that require deeper reasoning or broader validation.
+- **Exceptional** — High-impact changes to shared contracts, hard-to-validate outcomes, or persistent failures that warrant the strongest approved primary target.
+
+| Role (primary model and effort option) | Simple | Standard (default) | Complex | Exceptional |
+|---|---|---|---|---|
+| `@explorer` (resolved Flash, `reasoning`) | `low` | `low` | `high` | `max` |
+| `@fixer` (`gpt-6.2-sol`, `reasoningEffort`) | `low` | `medium` | `high` | `gpt-6.3-astra` / `high` |
+| `@designer` (`gemini-4-neon`, `thought_level`) | `medium` | `high` | `xhigh` | `xhigh` |
+| `@oracle` (`gpt-6.3-astra`, `reasoningEffort`) | `medium` | `high` | `xhigh` | `max` |
+
+- Apply the tier only to the indicated model and effort option. Preserve the role, prompt, isolation, read-only constraints, service-tier rules, and provider routing, including native versus `delegate_task`. Never select `ultra` or `persistent` automatically.
+- Apply explicit user constraints first. Check whether the role's primary driver is already exhausted under "Cross-Driver Fallback". If so, select that role's verified Pi target, including for retries. Otherwise use the primary matrix and verify the selected model against the thread's capabilities before choosing native or `delegate_task` routing. If that model is unavailable, stop and report it. For an unsupported automatic effort, use the nearest supported lower effort on that same model (`low < medium < high < xhigh < max`) and disclose it. If none is available, stop and report, except for the custom Flash omission above.
 
 ## Same-Driver Failover (multi-account rotation)
 
@@ -45,7 +64,7 @@ Applies when a role's child fails because the provider account is unusable. Neve
 
 `driverKind` can be a generic driver shared by unrelated providers (DeepSeek Harness is `acpRegistry`, which would also match any other ACP-registry agent). For `@explorer`, only accept instances whose `providerInstanceId` starts with `acpRegistry_deepseek`; never rotate into another ACP-registry agent.
 
-**Model missing on the backup instance** — if the next instance's model list does not contain the role's table `model`, do not dispatch it blindly: pick the closest model in the same family on that instance (keep the closest-equivalent `target.options` values that instance accepts), and state the substitution in the final summary. If no same-family model exists, skip that instance.
+**Selected target unavailable on the backup instance** — skip instances that cannot run the already selected model and options, including the effort chosen for the subtask. If no eligible instance remains, report the failure and apply the cross-driver trigger only if its requirements are met.
 
 **What counts as an account failure** (triggers rotation): quota/credit exhausted, rate limit / HTTP 429, auth expired or not logged in, provider/session failed to start, repeated network or timeout errors from the provider. **Not** account failures (never rotate, handle normally): the task's own errors — failing tests, wrong output, bad brief, tool/permission denials, user cancellation.
 
@@ -67,23 +86,24 @@ Only the roles listed here may leave their driver, and only after every instance
 
 | Role | Fallback `providerInstanceId` | `model` | `target.options` |
 |---|---|---|---|
-| `@fixer` | `pi` | `gemini-api/gemini-4-neon` | `{"thinking":"high"}` |
+| `@fixer` | `pi` | `gemini-api/gemini-helium` | `{"thinking":"high"}` |
 | `@designer` | `pi` | `gemini-api/gemini-4-neon` | `{"thinking":"high"}` |
 | `@oracle` | `pi` | `gemini-api/gemini-4-carbon` | `{"thinking":"high"}` |
 
-- **Optional (`pi` only)**: these fallbacks apply only when the user has an enabled `pi` instance exposing the matching Gemini models in `orchestrator_capabilities`. If `pi` is absent, disabled, or lacks a matching Gemini model, treat the role as having no cross-driver fallback and stop to report to the user.
+- **Verify Pi after an eligible provider error**: reuse the thread's capabilities. If the Pi list was truncated and the target ID or its options cannot be verified, run one targeted `orchestrator_capabilities` lookup with `search: "gemini"` after the error. Cache the result alongside the primary catalog. Require an enabled `pi` with `canRunChildTask: true`, empty constraints and the exact model ID supporting `thinking: high`. If verification fails, stop and report.
+- **Legacy `@fixer` catalog**: select `gemini-api/gemini-4-neon` only when a complete Pi catalog or complete Gemini search confirms that `gemini-api/gemini-helium` is absent. A truncated list cannot establish absence. Report the substitution in the final summary.
+- Pi uses the approved `thinking: high` setting. Difficulty and failed validation never trigger or escalate a Pi fallback. Honor explicit user overrides and report when they prevent use of the approved fallback.
 - All cross-driver fallbacks route to token-billed Gemini models on `pi` under the `gemini-api` provider (do **not** fall back to any Codex OAuth-backed GPT models on `pi`, which share Codex quota). `@explorer` has no cross-driver fallback so it keeps DeepSeek Harness's external search MCPs.
 - Keep each role's `role`, `isolation`, and role prompt file (`fixer.md`, `designer.md`, `oracle.md`) unchanged; only provider, model, and options change. Apply the same "Retry safety" check for partial edits before re-dispatching write-capable roles (`@fixer`, `@designer`).
-- If the fallback instance is also unusable (`canRunChildTask: false`, `constraints` non-empty, or it fails with an account failure), stop and report to the user; do not chain further.
-- Not sticky across threads: a new thread starts from the primary again. Within a thread, once a role's primary driver pool is exhausted, keep using the fallback for later delegations of roles sharing that driver until the user says the quota is back or a new thread begins.
+- If the fallback instance is unusable (`canRunChildTask: false` or `constraints` non-empty) or the fallback dispatch fails, stop and report to the user. Do not try another Pi model.
+- A new thread starts from the primary again. Within a thread, remember which primary driver pool is exhausted until the user says the quota is back. For each subsequent delegation on that driver, use the requested role's own fallback from the table.
 - Reporting: add one line to the final summary such as `designer: antigravity exhausted → fell back to pi (gemini-api/gemini-4-neon)` or `oracle: codex exhausted → fell back to pi (gemini-api/gemini-4-carbon)`.
 - T3 Code launches `pi` with `--no-extensions` (so terminal Pi plugins such as `pi-subagents` do not collide with T3 Code), while keeping MCP servers, skills, and context files enabled (`~/.pi/agent/AGENTS.md` gets the managed `t3-team` block and Pi auto-discovers `~/.agents/skills/t3-team/SKILL.md`). Keep all role constraints explicit in the brief anyway; fallback children still have no `pi-subagents` or web-search extensions.
-- Pi model ids are not in the default `orchestrator_capabilities` list (it is truncated); confirm them with `orchestrator_capabilities` `search: "gemini"` before dispatching. Pi's `thinking` accepts only `low|medium|high` (no `xhigh`), so cap it at `high`. If an id differs, pick the closest matching Gemini 4 entry on `pi` and state the substitution in the summary.
 
 ## Routing
 
 - `@explorer` — read-only external docs, GitHub repo/code search, web research (`context7`, `deepwiki`, `gh_grep`, `exa`), and broad unfamiliar codebase recon. Delegate: external API/library docs, official examples, cross-repo code search, web research, or large unknown-codebase discovery. Don't: quick local lookups in a small/familiar repo, known file paths, or facts already in context.
-- `@oracle` — architecture, risk, debugging strategy, independent code review; an escalation, not a default verification step. Before committing to a framework swap or a cross-module refactor that changes shared contracts, runtime behavior, or migration boundaries, request one lightweight `@oracle` risk check (reuse an existing review if assumptions are unchanged; skip routine mechanical migrations; this check alone does not trigger a council or multi-round review loop). Also delegate major long-term decisions, problems persisting after 2+ fix attempts, high-risk trade-offs, and simplification reviews. Don't: routine or trivial calls.
+- `@oracle` — architecture, risk, debugging strategy, and independent code review. Before committing to a framework swap or a cross-module refactor that changes shared contracts, runtime behavior, or migration boundaries, request one lightweight `@oracle` risk check (reuse an existing review if assumptions are unchanged; skip routine mechanical migrations; this check alone does not trigger a council or multi-round review loop). Also delegate major long-term decisions, high-risk trade-offs, simplification reviews, and persistent issues under "Retries after a failed fix". Skip routine or trivial calls.
 - `@designer` — owns frontend UI/UX: layout, hierarchy, spacing, motion, responsive feel, visual reviews. Delegate frontend UI/design work to `@designer` rather than improvising visuals yourself, even when the orchestrator uses the same model. For framework migrations that must preserve existing aesthetics, state visual-parity requirements and baseline references explicitly in the brief. Review user-facing copy afterward without altering visuals; purely mechanical follow-ups go to `@fixer`.
 - `@fixer` — bounded, well-defined implementation. Delegate: large multi-file or mechanical changes, parallel per-area lanes, targeted tests. Don't: open-ended discovery/decisions, routine small edits you already have full context for, UI design judgment, or prose/docs built solely from context you already hold.
 
@@ -141,3 +161,10 @@ Output: follow the role's output format; return conclusions and evidence paths, 
   - Stale / Invalid: cite current source evidence.
   - Out of scope or needs a decision: escalate to the user.
   - Speculative: no contract, repro, or reachable failure; do not block.
+
+### Retries after a failed fix
+
+- Count an attempt for the same issue only when a fix was applied and focused validation still fails on that issue. Handle infrastructure, permissions, quota, brief problems, and cancellation under their own rules. Cap the issue at three fix rounds, including the original attempt, across all agents.
+- After the first failure, retry with the correct role one tier higher. If already at the highest available setting or the next tier yields the same effective target, retry only with new evidence supporting a different fix. Otherwise stop and report the blocker.
+- After the second failure, require a read-only `@oracle` diagnosis. Give it the prior fixes, validation failures, and findings. With an actionable diagnosis, allow one final targeted attempt by the correct owner. On primary drivers use Oracle `high` or `xhigh`, Fixer `gpt-6.3-astra` at `high` for implementation, and Designer `gemini-4-neon` at `xhigh` for visual work. For each exhausted driver, keep the corresponding role's Pi fallback at `high` instead, including the diagnosis. Explicit overrides still apply and switching drivers never resets the attempt count.
+- Before each write retry, apply "Retry safety" and include the relevant diff, prior findings, and focused validation in the brief. Stop and report if the diagnosis is unactionable or the final attempt fails.

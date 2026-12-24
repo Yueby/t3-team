@@ -63,29 +63,53 @@ find_tool() {
 BLOCK_BEGIN='<!-- t3-team:begin -->'
 BLOCK_END='<!-- t3-team:end -->'
 LEGACY_HEADING='## Multi-agent orchestration (T3 Code only)'
+HOOK_HEADER='#!/usr/bin/env bash
+# Auto re-sync t3-team hardlinks after git pull'
+HOOK_COMMAND='"$HOME/.agents/t3-team/install.sh" --skip-install'
+
+managed_hook() {
+  [ -f "$1" ] && [ ! -L "$1" ] || return 1
+  printf '%s\nbash %s\n' "$HOOK_HEADER" "$HOOK_COMMAND" | cmp -s - "$1" ||
+    printf '%s\n%s\n' "$HOOK_HEADER" "$HOOK_COMMAND" | cmp -s - "$1"
+}
 
 # Writes the marker-wrapped block to the given file.
 write_block_file() {
   local out="$1"
   {
     printf '%s\n' "$BLOCK_BEGIN"
-    tr -d '\r' < "$TARGET_ROOT/T3_RULES.md" | sed -e :a -e '/^\n*$/{$d;N;ba' -e '}'
+    awk '{ sub(/\r$/, ""); if ($0 == "") { blanks++; next }
+           while (blanks > 0) { print ""; blanks-- } print }' "$TARGET_ROOT/T3_RULES.md"
     printf '%s\n' "$BLOCK_END"
   } > "$out"
 }
 
+valid_markers() {
+  awk -v begin="$BLOCK_BEGIN" -v end="$BLOCK_END" '
+    { sub(/\r$/, "") }
+    $0 == begin { if (state != 0) exit 1; state = 1 }
+    $0 == end   { if (state != 1) exit 1; state = 2 }
+    END { if (state == 1) exit 1 }
+  ' "$1"
+}
+
 set_managed_rules() {
-  local path="$1" block_file="$2" tmp
+  local path="$1" block_file="$2" tmp legacy="$LEGACY_HEADING"
   mkdir -p "$(dirname "$path")"
   [ -e "$path" ] || : > "$path"
-  tmp="$path.t3tmp"
-  awk -v begin="$BLOCK_BEGIN" -v end="$BLOCK_END" -v legacy="$LEGACY_HEADING" -v blockfile="$block_file" '
+  if ! valid_markers "$path"; then
+    echo "FAIL    invalid t3-team markers, leaving $path unchanged" >&2
+    return 1
+  fi
+  if grep -Fqx -e "$BLOCK_BEGIN" -e "$BLOCK_BEGIN"$'\r' "$path"; then legacy=""; fi
+  tmp="$(mktemp "$path.t3tmp.XXXXXX")"
+  awk -v begin="$BLOCK_BEGIN" -v end="$BLOCK_END" -v legacy="$legacy" -v blockfile="$block_file" '
     function emit(   line) { while ((getline line < blockfile) > 0) print line; close(blockfile) }
     { sub(/\r$/, "") }
     state == 0 && $0 == begin { emit(); state = 1; done = 1; next }
     state == 1 { if ($0 == end) state = 0; next }
-    state == 0 && !done && $0 == legacy { emit(); state = 2; done = 1; next }
-    state == 2 { if ($0 ~ /^## /) { state = 0; print ""; print $0 }; next }
+    state == 0 && !done && legacy && $0 == legacy { emit(); state = 2; done = 1; next }
+    state == 2 { if ($0 ~ /^##? /) { state = 0; print ""; print $0 }; next }
     { print }
     END { if (!done) { if (NR > 0) print ""; emit() } }
   ' "$path" > "$tmp"
@@ -105,7 +129,7 @@ check_managed_rules() {
     echo "FAIL    missing $path"
     return 1
   fi
-  if tr -d '\r' < "$path" | awk -v bf="$block_file" '
+  if valid_markers "$path" && tr -d '\r' < "$path" | awk -v bf="$block_file" '
       BEGIN { while ((getline l < bf) > 0) b = b l "\n" }
       { t = t $0 "\n" }
       END { exit (index(t, b) > 0 ? 0 : 1) }'; then
@@ -123,7 +147,7 @@ check_hardlink() {
     echo "FAIL    missing $link_path"
     return 1
   fi
-  if [ "$link_path" -ef "$target_path" ]; then
+  if [ ! -L "$link_path" ] && [ "$link_path" -ef "$target_path" ]; then
     echo "OK      hardlink $link_path"
     return 0
   fi
@@ -206,10 +230,10 @@ if [ "$CHECK_ONLY" -eq 1 ]; then
   rm -f "$BLOCK_TMP"
 
   if [ -d "$TARGET_ROOT/.git" ]; then
-    if [ -x "$TARGET_ROOT/.git/hooks/post-merge" ]; then
+    if [ -x "$TARGET_ROOT/.git/hooks/post-merge" ] && managed_hook "$TARGET_ROOT/.git/hooks/post-merge"; then
       echo "OK      git post-merge hook ($TARGET_ROOT/.git/hooks/post-merge)"
     else
-      echo "WARN    git post-merge hook missing"
+      echo "WARN    no active t3-team post-merge hook. Run bash \"$TARGET_ROOT/install.sh\" --skip-install after updates."
     fi
   fi
 
@@ -284,14 +308,15 @@ if [ "$SKIP_INSTALL" -eq 0 ]; then
 fi
 
 echo "=== Step 2: Syncing t3-team rules & skills ==="
-if [ "$SCRIPT_DIR" != "$TARGET_ROOT" ]; then
+if ! [ "$SCRIPT_DIR" -ef "$TARGET_ROOT" ]; then
   echo "Installing package into $TARGET_ROOT ..."
-  mkdir -p "$TARGET_ROOT"
-  for item in T3_RULES.md SKILL.md README.md SETUP_WITH_AI.md deepseek-acp-mcp-proxy.mjs deepseek-mcp-servers.json setup-helper.mjs install.ps1 install.sh roles; do
-    if [ -e "$SCRIPT_DIR/$item" ]; then
-      rm -rf "$TARGET_ROOT/$item"
-      cp -R "$SCRIPT_DIR/$item" "$TARGET_ROOT/$item"
-    fi
+  mkdir -p "$TARGET_ROOT/roles"
+  for src in "$SCRIPT_DIR"/{T3_RULES.md,SKILL.md,README.md,SETUP_WITH_AI.md,deepseek-acp-mcp-proxy.mjs,deepseek-mcp-servers.json,setup-helper.mjs,install.ps1,install.sh,roles/*.md}; do
+    [ -f "$src" ] || continue
+    dest="$TARGET_ROOT/${src#"$SCRIPT_DIR"/}"
+    tmp="$(mktemp "$dest.t3tmp.XXXXXX")"
+    cp -p "$src" "$tmp"
+    mv -f "$tmp" "$dest"
   done
 fi
 
@@ -300,18 +325,21 @@ safe_hardlink() {
   local target_path="$2"
   mkdir -p "$(dirname "$link_path")"
   if [ -e "$link_path" ]; then
-    if [ "$link_path" -ef "$target_path" ]; then
+    if [ ! -L "$link_path" ] && [ "$link_path" -ef "$target_path" ]; then
       echo "OK      (already linked) $link_path"
       return
     fi
-    # No backup: t3-team files are versioned in git; stale links are simply replaced.
-    rm -f "$link_path"
   fi
-  ln "$target_path" "$link_path"
+  local staging
+  staging="$(mktemp -d "$link_path.t3tmp.XXXXXX")"
+  ln "$target_path" "$staging/link"
+  mv -f "$staging/link" "$link_path"
+  rmdir "$staging"
   echo "LINK    $link_path -> $target_path"
 }
 
 BLOCK_TMP="$(mktemp)"
+trap 'rm -f "$BLOCK_TMP"' EXIT
 write_block_file "$BLOCK_TMP"
 for p in "${RULE_FILES[@]}"; do
   set_managed_rules "$p" "$BLOCK_TMP"
@@ -331,16 +359,20 @@ else
   echo "NOTE    skipping optional ~/.pi/agent/AGENTS.md (Pi not installed)"
 fi
 rm -f "$BLOCK_TMP"
+trap - EXIT
 
 if [ -d "$TARGET_ROOT/.git" ]; then
   mkdir -p "$TARGET_ROOT/.git/hooks"
-  cat > "$TARGET_ROOT/.git/hooks/post-merge" <<'EOF'
-#!/usr/bin/env bash
-# Auto re-sync t3-team hardlinks after git pull
-"$HOME/.agents/t3-team/install.sh" --skip-install
-EOF
-  chmod +x "$TARGET_ROOT/.git/hooks/post-merge"
-  echo "OK      git post-merge hook installed ($TARGET_ROOT/.git/hooks/post-merge)"
+  hook="$TARGET_ROOT/.git/hooks/post-merge"
+  if { [ -e "$hook" ] || [ -L "$hook" ]; } && ! managed_hook "$hook"; then
+    echo "WARN    preserving existing post-merge hook. Run bash \"$TARGET_ROOT/install.sh\" --skip-install after updates."
+  else
+    tmp="$(mktemp "$hook.t3tmp.XXXXXX")"
+    printf '%s\nbash %s\n' "$HOOK_HEADER" "$HOOK_COMMAND" > "$tmp"
+    chmod +x "$tmp"
+    mv -f "$tmp" "$hook"
+    echo "OK      git post-merge hook installed ($hook)"
+  fi
 fi
 
 if [ -f "$TARGET_ROOT/setup-helper.mjs" ] && command -v node >/dev/null 2>&1; then
@@ -378,7 +410,7 @@ echo "2. Sign in / enable providers in T3 Code: Codex, Antigravity, DeepSeek Har
 echo "3. In T3 Code -> DeepSeek Harness provider settings (auto-configured if you passed --configure-t3):"
 echo "   commandPath : $NODE_PATH"
 echo "   commandArgs : [$TARGET_ROOT/deepseek-acp-mcp-proxy.mjs]"
-echo "4. Restart T3 Code, then run '$TARGET_ROOT/install.sh --check' anytime to diagnose."
+echo "4. Restart T3 Code, then run bash \"$TARGET_ROOT/install.sh\" --check anytime to diagnose."
 
 if [ "${#INSTALL_FAILURES[@]}" -gt 0 ]; then
   echo "WARN: Some steps failed: ${INSTALL_FAILURES[*]}" >&2

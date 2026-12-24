@@ -1,6 +1,7 @@
 import { execFileSync, spawn } from 'node:child_process'
 import { existsSync, readFileSync, realpathSync } from 'node:fs'
 import { dirname, join } from 'node:path'
+import { constants } from 'node:os'
 import { fileURLToPath } from 'node:url'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
@@ -63,32 +64,26 @@ const LOCAL_MCP_CONFIG_PATH =
 
 const SESSION_METHODS = new Set(['session/new', 'session/load', 'session/resume', 'session/fork'])
 
-function readMcpArray(filePath, { required }) {
-  if (!existsSync(filePath)) {
-    if (required) {
-      process.stderr.write(`[deepseek-acp-mcp-proxy] MCP config not found: ${filePath}\n`)
-    }
-    return []
-  }
+function readMcpArray(filePath, { required, strict }) {
+  if (!required && !existsSync(filePath)) return []
   try {
-    const raw = readFileSync(filePath, 'utf8')
-    const parsed = JSON.parse(raw)
-    if (!Array.isArray(parsed)) {
-      process.stderr.write(`[deepseek-acp-mcp-proxy] Expected JSON array in ${filePath}\n`)
-      return []
-    }
+    const parsed = JSON.parse(readFileSync(filePath, 'utf8'))
+    if (!Array.isArray(parsed)) throw new Error()
     return parsed
-  } catch (err) {
-    process.stderr.write(
-      `[deepseek-acp-mcp-proxy] Failed to load ${filePath}: ${err?.message ?? err}\n`,
-    )
+  } catch {
+    // JSON parse errors can contain excerpts of headers and credentials.
+    const message = `Missing or invalid ${filePath === MCP_CONFIG_PATH ? 'base' : 'local'} MCP config (expected a JSON array)`
+    if (strict) throw new Error(message)
+    process.stderr.write(`[deepseek-acp-mcp-proxy] ${message}\n`)
     return []
   }
 }
 
-export function loadExtraMcpServers() {
-  const base = readMcpArray(MCP_CONFIG_PATH, { required: true })
-  const local = readMcpArray(LOCAL_MCP_CONFIG_PATH, { required: false })
+export function loadExtraMcpServers({ strict = false } = {}) {
+  const base = readMcpArray(MCP_CONFIG_PATH, { required: true, strict })
+  const local = readMcpArray(LOCAL_MCP_CONFIG_PATH, {
+    required: Boolean(process.env.DEEPSEEK_MCP_SERVERS_LOCAL_FILE), strict,
+  })
   const disabledByEnv = new Set(
     (process.env.DEEPSEEK_DISABLE_MCP || '')
       .split(',')
@@ -98,7 +93,10 @@ export function loadExtraMcpServers() {
 
   const byName = new Map()
   for (const server of [...base, ...local]) {
-    if (!server || typeof server !== 'object' || !server.name) continue
+    if (typeof server?.name !== 'string' || !server.name.trim()) {
+      if (strict) throw new Error('MCP entry missing a name')
+      continue
+    }
     byName.set(server.name, server)
   }
 
@@ -152,10 +150,8 @@ if (isMain) {
     env: process.env,
   })
 
-  child.on('error', (err) => {
-    process.stderr.write(
-      `[deepseek-acp-mcp-proxy] Failed to spawn ${DEEPSEEK_ACP_BIN}: ${err?.message ?? err}\n`,
-    )
+  child.on('error', () => {
+    process.stderr.write('[deepseek-acp-mcp-proxy] Failed to spawn deepseek-acp\n')
     process.exit(1)
   })
 
@@ -182,11 +178,8 @@ if (isMain) {
   })
 
   child.on('exit', (code, signal) => {
-    if (signal) {
-      process.kill(process.pid, signal)
-    } else {
-      process.exit(code ?? 0)
-    }
+    // Re-signalling ourselves would re-enter the forwarding handler with stdin still open.
+    process.exit(signal ? 128 + (constants.signals[signal] ?? 1) : (code ?? 0))
   })
 
   for (const sig of ['SIGINT', 'SIGTERM']) {
