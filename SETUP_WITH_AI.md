@@ -51,7 +51,7 @@ Inspect T3 Code's settings file (`%USERPROFILE%\.t3\userdata\settings.json` on W
 ```
 
 - On Windows, use native backslashes escaped in JSON (e.g. `C:\\nvm4w\\nodejs\\node.exe` and `C:\\Users\\<User>\\.agents\\t3-team\\deepseek-acp-mcp-proxy.mjs`).
-- Optional: when using a custom provider (e.g. `deepseek-api`) in `~/.dsh/deepseek-acp/settings.yaml`, `deepseek-acp` still mounts the built-in `deepseek-official` routes alongside it; hide `deepseek-official::deepseek-flash` and `deepseek-official::deepseek-v4-pro` under `providerModelPreferences.acpRegistry_deepseek_harness.hiddenModels` so only your custom `deepseek-flash` entry stays visible.
+- Optional: when using a custom provider (e.g. `deepseek-api`) in `~/.dsh/deepseek-acp/settings.yaml`, `deepseek-acp` still mounts the built-in `deepseek-official` routes alongside it; hide `deepseek-official::deepseek-flash` and `deepseek-official::deepseek-v4-pro` under `providerModelPreferences.acpRegistry_deepseek_harness.hiddenModels` so only your custom DeepSeek model stays visible.
 
 ### 2.2 Configure DSH / DeepSeek ACP Environment Variables & Credentials
 
@@ -61,9 +61,9 @@ Inspect T3 Code's settings file (`%USERPROFILE%\.t3\userdata\settings.json` on W
   - **Recommended**: Run `deepseek-acp --setup` in terminal (saves `DEEPSEEK_API_KEY` into `~/.dsh/.credentials.yaml` with `0600` permissions, independent of GUI env inheritance).
   - **Alternative**: Set `DEEPSEEK_API_KEY` inside T3 Code -> **DeepSeek Harness** -> **Environment** (marked sensitive).
   - **DSH 0.2+ precedence caveat**: `~/.dsh/.credentials.yaml` **overrides** the `DEEPSEEK_API_KEY` env var passed from T3 Code. If you ever rotate keys after running `--setup`, re-run `deepseek-acp --setup` (or remove `DEEPSEEK_API_KEY` from `~/.dsh/.credentials.yaml`).
-- **Custom OpenAI-compatible gateway (any provider name exposing `deepseek-flash`)**:
-  - Define your provider (e.g. `deepseek-api`, model `deepseek-flash`, `apiKeyEnv: DEEPSEEK_API_KEY`) under `llm-pi-ai.providers` in machine-local `~/.dsh/deepseek-acp/settings.yaml`.
-  - When a single custom provider is defined there, `-ConfigureT3` / `--configure-t3` automatically sets `DEEPSEEK_ACP_PROVIDER=<that-provider>` if unset (and `DEEPSEEK_BASE_URL` is not needed). `@explorer` automatically selects the active `deepseek-flash` route from `orchestrator_capabilities` regardless of the provider name.
+- **Custom OpenAI-compatible gateway (any provider name & flash model id)**:
+  - Define your provider (e.g. `deepseek-api`, model `deepseek-flash` or a versioned flash id such as `deepseek-v4.1-flash-1214`, `apiKeyEnv: DEEPSEEK_API_KEY`) under `llm-pi-ai.providers` in machine-local `~/.dsh/deepseek-acp/settings.yaml`.
+  - When a single custom provider is defined there, `-ConfigureT3` / `--configure-t3` automatically sets `DEEPSEEK_ACP_PROVIDER=<that-provider>` if unset (and `DEEPSEEK_BASE_URL` is not needed). `@explorer` automatically resolves the custom `flash` route from `orchestrator_capabilities` regardless of provider name or versioned model id (so you do not need to edit git-tracked `SKILL.md`).
 - **Official / direct DeepSeek route (`deepseek-official`)**:
   - Leave `DEEPSEEK_ACP_PROVIDER` unset; only set `DEEPSEEK_BASE_URL` if using a custom DeepSeek-compatible base URL.
 - **Optional DSH / Proxy environment variables** (set in T3 Code -> DeepSeek Harness -> Environment only when needed):
