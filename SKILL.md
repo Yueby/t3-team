@@ -58,13 +58,20 @@ After choosing the role and scope, assess each subtask before dispatch. Consider
 
 ## Same-Driver Failover (multi-account rotation)
 
-Applies when a role's child fails because the provider account is unusable. Never hardcode extra instance names in this file; derive the pool at runtime.
+Applies to provider failures and confirmed startup cancellations below. Never hardcode extra instance names in this file; derive the pool at runtime.
 
 **Pool** — from the `orchestrator_capabilities` result you already called this thread: every instance whose `driverKind` equals the role's primary instance's `driverKind`, with `canRunChildTask: true` and empty `constraints` (skip disabled ones). Order: primary first, then the rest in the order returned. Keep the same `model`, `target.options`, `role`, and `isolation`; only `providerInstanceId` changes. If the pool has one instance, there is nothing to rotate: report the failure to the user.
 
 `driverKind` can be a generic driver shared by unrelated providers (DeepSeek Harness is `acpRegistry`, which would also match any other ACP-registry agent). For `@explorer`, only accept instances whose `providerInstanceId` starts with `acpRegistry_deepseek`; never rotate into another ACP-registry agent.
 
 **Selected target unavailable on the backup instance** — skip instances that cannot run the already selected model and options, including the effort chosen for the subtask. If no eligible instance remains, report the failure and apply the cross-driver trigger only if its requirements are met.
+
+**Slow startup (one check per eligible dispatch)**
+
+1. When this turn needs a `delegate_task` result and an untried same-driver instance supports the same model and options, use `mode: "wait"` with `timeoutMs: 45000`. Respect explicit instance choices. Leave native, background, and parallel async tasks unchanged. The deadline covers the whole wait, including queue time.
+2. Consider replacement only on that wait's return with **all** of `waitTimedOut: true`, `status: "starting"`, `workState: "working"`, `hasPendingQuestion: false`, `pendingApproval: null`, and `hasPendingChildRuns: false`. Follow the host's `next`. Never infer a stall from silence, a missing model name, or elapsed time alone. Leave queued, running, waiting, and ambiguous states alone.
+3. If replacement is allowed and a compatible spare remains, request `task_cancel` once for the original task ID. Record the ID, reason, and attempted instances. Only a confirmed `cancelled` result for this startup cancellation permits rotation. On `cancel_requested`, report that cancellation is pending and follow `next`. Read `task_status` only on a completion wake. Without confirmation, do not redispatch or poll. If completion won the race, use its result. Never retry a user cancellation.
+4. After confirmation, apply **Retry safety** before any write retry. Reuse the brief, role, model, options and isolation on the next compatible instance with a fresh task ID. Skip the stalled instance for this task and report the switch. A slow start alone never counts as a failed fix, triggers Pi, or justifies cancelling the last eligible instance.
 
 **What counts as an account failure** (triggers rotation): quota/credit exhausted, rate limit / HTTP 429, auth expired or not logged in, provider/session failed to start, repeated network or timeout errors from the provider. **Not** account failures (never rotate, handle normally): the task's own errors — failing tests, wrong output, bad brief, tool/permission denials, user cancellation.
 
@@ -113,7 +120,7 @@ Only the roles listed here may leave their driver, and only after every instance
 - On approval or resumption of a non-trivial plan, confirm dependencies and dispatch the first ready specialist task before setup, dependency installation, configuration, scaffolding, or implementation. Include Phase 0 in the delegated scope, and reassess if a small task grows.
 - Value productivity: prefer a working result now over an endless plan; build in passes and stop once the request is met (no perfection loops).
 - Split independent work into parallel delegations (`mode: "async"` when using `delegate_task`). Respect dependencies.
-- Never poll `task_status` in a loop — follow the `next` guidance returned by `delegate_task` and end your turn to wait for async completion.
+- Never poll running delegates. Follow `next` and end your turn when no independent work remains. A wait timeout leaves the child active. Apply "Slow startup" only to eligible initial wait results.
 - Stop an unneeded child with `task_cancel` (never `t3_thread_interrupt` on a child thread).
 - Do not echo raw task lists or full subagent dumps back to the user; synthesize the verified outcome concisely while respecting project-specific reporting rules (e.g., pre-change scope notices or required path formats in final summaries).
 
