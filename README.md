@@ -49,7 +49,7 @@ Setup installs missing Codex, Antigravity CLI, DSH and `deepseek-acp >= 0.14.0`.
 
 The standard install adds [dsh-free-search 1.7.0](https://github.com/DDDMUC/dsh-free-search) under `.runtime/`. T3 Code runs the package's [standalone stdio MCP server](https://github.com/DDDMUC/dsh-free-search/blob/master/docs/mcp.md) through the existing [ACP launcher](deepseek-acp-mcp-proxy.mjs). You do not need a DSH Web profile plugin, a separate search subscription or a DeepSeek search key.
 
-- Explorer tries keyed Exa, then keyed Tavily, then explicit `engine: "auto"`, skipping keyed engines absent from the machine's optional `~/.agents/t3-team/.runtime/search-engines.json` list. With no known keyed engines, Explorer uses only `auto`. Direct `auto` uses keyless Bing followed by DuckDuckGo. Explicit engine choices and disabled services take priority.
+- Explorer reads `~/.agents/t3-team/.runtime/search-engines.json` on the machine running the search. It tries listed engines (Exa, then Tavily) before `auto` (Bing, then DuckDuckGo). If the list is missing, unreadable or invalid, Explorer uses only `auto`. Explicit engine choices and disabled services take priority.
 - `web_fetch` retrieves a public page. Never send private code, paths, URLs or credentials.
 - The launcher starts a local Node process from the installed package. It never downloads the package at session startup. Additional remote servers such as Context7, DeepWiki and GitHub code search are optional.
 

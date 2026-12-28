@@ -66,11 +66,12 @@ test('version check requires a real ACP bin and package metadata', async t => {
   await run('--check')
 })
 
-test('doctor accepts JSON and chunked open SSE initialization, rejects failed handshakes', async t => {
+test('doctor accepts JSON and chunked SSE and warns on optional MCP failures', async t => {
   const { servers, run } = fixture(t)
   const server = createServer((req, res) => {
     const route = req.url.split('?')[0].slice(1)
     req.resume()
+    if (route === 'disconnect') return res.destroy()
     if (route === 'events') {
       res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8' })
       res.write(': ping\r\n\r\ndata: {"jsonrpc":"2.0","method":"notice"}\n\ndata: {"id":1,\r\ndata: "jsonrpc":')
@@ -94,10 +95,13 @@ test('doctor accepts JSON and chunked open SSE initialization, rejects failed ha
   const success = await run('--check-mcp')
   assert.match(success, /NOTE +MCP tool/)
   assert.doesNotMatch(success, /127\.0\.0\.1/)
-  const failures = ['401', '404', '429', 'error', 'wrong', 'incomplete']
-  put(servers, failures.map(entry))
-  const output = await run('--check-mcp', 1)
-  for (const name of failures) assert.match(output, new RegExp('FAIL +MCP ' + name))
+  assert.doesNotMatch(success, /WARN|FAIL/)
+  const failures = ['401', '404', '429', 'error', 'wrong', 'incomplete', 'disconnect']
+  put(servers, [entry('success'), ...failures.map(entry)])
+  const output = await run('--check-mcp')
+  assert.match(output, /OK +MCP success/)
+  assert.doesNotMatch(output, /FAIL/)
+  for (const name of failures) assert.match(output, new RegExp('WARN +MCP ' + name))
 })
 
 test('doctor fails on missing or malformed configs without echoing JSON excerpts', async t => {

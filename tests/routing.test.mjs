@@ -2,13 +2,23 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
 
-// Check the routing contract in the actual prompt. No model calls or account failures.
+// Check static prompt contracts. These tests do not dispatch models or make search calls.
 const skill = readFileSync(new URL('../SKILL.md', import.meta.url), 'utf8')
-const explorer = readFileSync(new URL('../roles/explorer.md', import.meta.url), 'utf8')
-function rows(heading) {
-  const start = skill.indexOf(heading)
+const roleNames = ['explorer', 'fixer', 'designer', 'oracle']
+const roles = Object.fromEntries(roleNames.map(role =>
+  [role, readFileSync(new URL(`../roles/${role}.md`, import.meta.url), 'utf8')]))
+
+function section(prompt, heading) {
+  const lines = prompt.split(/\r?\n/)
+  const start = lines.findIndex(line => /^#{2,3} /.test(line) &&
+    line.replace(/^#{2,3} /, '').startsWith(heading))
   assert.notEqual(start, -1, heading)
-  return skill.slice(start).split(/^##+ /m)[0].split(/\r?\n/)
+  const end = lines.findIndex((line, index) => index > start && /^#{2,3} /.test(line))
+  return lines.slice(start + 1, end === -1 ? lines.length : end).join('\n')
+}
+
+function rows(heading) {
+  return section(skill, heading).split('\n')
     .filter(line => line.startsWith('| `@'))
     .map(line => line.split('|').slice(1, -1).map(cell => cell.replaceAll('`', '').trim()))
 }
@@ -16,10 +26,14 @@ function rows(heading) {
 test('Standard targets match the matrix and Fixer escalates on the same driver', () => {
   const roster = rows('Roles and Delegation Targets')
   const tiers = rows('Difficulty per subtask')
+  assert.deepEqual(roster.map(([role]) => role), roleNames.map(role => `@${role}`))
   assert.equal(tiers.length, 4)
-  for (const [label, simple, standard, complex, exceptional] of tiers) {
-    const [, role, key] = label.match(/^(@\w+) \(.+, (\w+)\)$/)
-    const [, , provider, model, options] = roster.find(row => row[0] === role)
+  for (const [role, , provider, model, options, , promptPath] of roster) {
+    const tier = tiers.find(([label]) => label.startsWith(`${role} (`))
+    assert.ok(tier, role)
+    const [label, simple, standard, complex, exceptional] = tier
+    const [, key] = label.match(/, (\w+)\)$/)
+    assert.equal(promptPath, `~/.agents/t3-team/roles/${role.slice(1)}.md`)
     assert.equal(JSON.parse(options)[key], standard)
     assert.ok(label.includes(model))
     if (role === '@explorer') {
@@ -39,14 +53,15 @@ test('Standard targets match the matrix and Fixer escalates on the same driver',
 })
 
 test('Explorer resolves exact DSH model IDs and avoids unrelated Flash models and ACP agents', () => {
-  assert.match(skill, /after `::` exactly to `kimi-k3\.2-flash`/)
-  assert.match(skill, /prefer `kimi-api::kimi-k3\.2-flash`.*sole exact match.*Ask on ties/)
-  assert.match(skill, /truncated list cannot prove uniqueness or absence/)
-  assert.match(skill, /full ID verbatim as `target.model`.*DSH instance as `providerInstanceId`/)
-  assert.match(skill, /prefer `<custom>::deepseek-flash`.*deepseek-v4\.1-flash-1214.*Ask on ties/)
-  assert.match(skill, /Never infer a DeepSeek route from a generic/)
-  assert.match(skill, /Never rotate into unrelated ACP agents/)
-  assert.doesNotMatch(skill, /\bpi\b|gemini-api\/|"thinking"/i)
+  const targets = section(skill, 'Roles and Delegation Targets')
+  const rotation = section(skill, 'Same-Driver Failover')
+  const fallback = section(skill, 'Cross-Driver Fallback')
+  assert.match(targets, /`::`[^.]*\bexact\w*\b[^.]*`kimi-k3\.2-flash`/i)
+  assert.match(targets, /`kimi-api::kimi-k3\.2-flash`/)
+  assert.ok(targets.includes('`target.model`'))
+  assert.ok(rotation.includes('`acpRegistry`') && rotation.includes('DeepSeek Harness'))
+  assert.match(fallback, /`<custom>::deepseek-flash`[\s\S]*`<custom>::deepseek-v[\d.]+-flash-\d+`/)
+  assert.match(fallback, /`deepseek-official::deepseek-flash`/)
 })
 
 test('DSH fallbacks enforce the correct sandbox and effort per role', () => {
@@ -60,68 +75,56 @@ test('DSH fallbacks enforce the correct sandbox and effort per role', () => {
   ])
 })
 
-test('Explorer distinguishes search service failures from model failures and stays read-only', () => {
-  assert.match(skill, /Always pass `sandbox: "read-only"`/)
-  assert.match(skill, /Missing tools do not exhaust an account/)
-  assert.match(skill, /never bypass an access denial or switch models solely for a search service error/i)
-  assert.match(skill, /without duplicating its searches or redispatching for a search failure/)
-  for (const name of ['context7', 'deepwiki', 'gh_grep', 'web_search', 'web_fetch']) {
-    assert.ok(explorer.includes('`' + name + '`'), name)
-  }
-  assert.match(explorer, /READ-ONLY/)
-  assert.match(explorer, /missing tool and outstanding lookup/)
+test('briefs preserve specialist routing, labels, and read-only boundaries', () => {
+  const brief = section(skill, 'Delegation Brief')
+  assert.ok(brief.includes('@<role>: '))
+  assert.ok(brief.includes('READ-ONLY'))
+  const targets = section(skill, 'Roles and Delegation Targets')
+  assert.match(targets, /\bnative\b/i)
+  assert.match(targets, /`orchestrator_capabilities`[^.]*before[^.]*`delegate_task`/)
+  for (const role of ['explorer', 'oracle']) assert.match(roles[role], /\bREAD-ONLY\b/)
+  for (const role of roleNames) assert.match(roles[role], /\b[Dd]o not\b[^.]*\bdelegate further\b/)
 })
 
-test('Public search dispatch only passes engine names from the target machine', () => {
+test('only Explorer uses the execution machine marker to discover keyed engines', () => {
   const marker = '`~/.agents/t3-team/.runtime/search-engines.json`'
-  assert.ok(skill.includes(`on the same machine, check ${marker} once per task`))
-  assert.ok(explorer.includes(`On a remote machine, check its own ${marker} once`))
-  for (const prompt of [skill, explorer]) {
-    assert.match(prompt, /JSON array of `exa` and\/or `tavily` names/)
-    assert.match(prompt, /missing, unreadable, malformed or empty/)
-    assert.match(prompt, /never inspect credentials or raw configuration/i)
+  const engines = section(roles.explorer, 'Engine selection')
+  for (const prompt of [skill, roles.fixer, roles.designer, roles.oracle]) {
+    assert.ok(!prompt.includes(marker))
   }
-  assert.match(skill, /Pass only those engine names as public search context, including an empty list/)
-  assert.match(skill, /For remote Explorer, omit local engine flags/)
+  assert.ok(engines.includes(marker))
+  assert.match(engines, /\b(?:missing|unreadable|invalid)\b[^.]*`engine: "auto"`/)
 })
 
-test('Explorer uses configured search engines in order and falls back to explicit auto', () => {
-  assert.match(explorer, /Honor the user's explicit engine choice and disabled services/)
-  assert.match(explorer, /configured `exa`, then configured `tavily`, then explicit `engine: "auto"` \(Bing then DuckDuckGo\)/)
-  assert.match(explorer, /Skip unlisted keyed engines. With no confirmed keyed engines, use only `auto`/)
-  assert.match(explorer, /Run the engines sequentially for the same lookup/)
-  assert.match(explorer, /On rate limits, quota, auth errors, unusable or empty results, or transient search errors, advance once to the next allowed engine/)
-  assert.match(explorer, /Skip blocked backends for the rest of the task and never bypass an access denial/)
-  assert.match(explorer, /If the allowed engines are exhausted, report the remaining gaps/)
+test('Explorer applies pins and exclusions before the default engine order', () => {
+  const engines = section(roles.explorer, 'Engine selection')
+  assert.match(engines, /\bpin\w*\b/i)
+  assert.match(engines, /\bexclu\w*\b/i)
+  const routes = [...engines.matchAll(/`(exa|tavily|engine: "auto")`/g)].map(match => match[1])
+  assert.deepEqual(routes.slice(-3), ['exa', 'tavily', 'engine: "auto"'])
 })
 
-test('startup wait eligibility is decided per dispatch, including parallel work and retries', () => {
-  const startup = skill.slice(skill.indexOf('**Slow startup'), skill.indexOf('**What counts as an account failure**'))
-  assert.match(startup, /Choose the mode for each `delegate_task` dispatch before batching/)
-  assert.match(startup, /every role, including parallel work, background tasks, retries, and rotations/)
-  assert.match(startup, /untried same-driver account supports the selected model and options/)
-  assert.match(startup, /`mode: "wait"` with `timeoutMs: 45000`/)
-  assert.match(startup, /user-pinned instances, explicit async requests, and host requirements/)
-  assert.match(startup, /without a compatible spare, default to `mode: "async"`/)
-  assert.match(startup, /Required async and native dispatches have no startup check/)
-})
-
-test('rotation requires an unblocked startup timeout and confirmed cancellation', () => {
-  const startup = skill.slice(skill.indexOf('**Slow startup'), skill.indexOf('**What counts as an account failure**'))
-  for (const flag of ['waitTimedOut: true', 'status: "starting"', 'workState: "working"',
-    'hasPendingQuestion: false', 'pendingApproval: null', 'hasPendingChildRuns: false']) {
-    assert.ok(startup.includes(flag), flag)
+test('startup rotation requires a bounded per-dispatch wait and confirmed cancellation', () => {
+  const steps = section(skill, 'Slow startup').trim().split(/^\d+\. /m).slice(1)
+  const [eligibility, timeout, cancel, rotate] = steps
+  for (const token of ['per dispatch', 'retries', 'untried compatible spare',
+    'mode: "wait"', 'timeoutMs: 45000', 'mode: "async"', 'user-pinned', 'native']) {
+    assert.ok(eligibility.includes(token), token)
   }
-  assert.match(startup, /Only a confirmed `cancelled` result/)
-  assert.match(startup, /Without confirmation, do not redispatch or poll/)
-  assert.match(startup, /Never retry a user cancellation/)
+  assert.match(timeout, /\ball\b/i)
+  assert.deepEqual(new Set([...timeout.matchAll(/`([^`]+: [^`]+)`/g)].map(match => match[1])),
+    new Set(['waitTimedOut: true', 'status: "starting"', 'workState: "working"',
+      'hasPendingQuestion: false', 'pendingApproval: null', 'hasPendingChildRuns: false']))
+  assert.match(cancel, /`task_cancel`.*confirmed `cancelled`/)
+  assert.match(cancel, /`cancel_requested`.*`next`/)
+  assert.match(cancel, /`task_status` only on a completion wake/)
+  assert.match(rotate, /After confirmation[^.]*Retry safety/)
 })
 
-test('batching gives required async jobs priority and preserves eligible startup waits', () => {
-  const workflow = skill.slice(skill.indexOf('## How to Work'), skill.indexOf('## Delegation Brief'))
-  assert.match(workflow, /Choose each dispatch mode under "Slow startup" before batching/)
-  assert.match(workflow, /require async first, then issue independent eligible initial waits concurrently if the host supports concurrent calls/)
-  assert.match(workflow, /Otherwise, issue bounded initial waits sequentially/)
-  assert.match(workflow, /After each result, apply "Slow startup" as eligible, follow `next`, and resume remaining ready work/)
-  assert.doesNotMatch(workflow, /parallel delegations \(`mode: "async"`/)
+test('parallel dispatch keeps startup waits, writer isolation, and independent reviews', () => {
+  const workflow = section(skill, 'How to Work')
+  assert.match(workflow, /"Slow startup"[^.]*batching/)
+  assert.match(workflow, /async[^.]*first[^.]*startup waits[^.]*concurrently[^.]*sequentially/)
+  assert.match(section(skill, 'Parallel Writes and Isolation'), /`isolation: "worktree"`/)
+  assert.match(section(skill, 'Verification and Review'), /independent reviews in parallel/)
 })

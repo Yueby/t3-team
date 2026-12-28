@@ -74,7 +74,7 @@ The standard installer installs [dsh-free-search@1.7.0](https://github.com/DDDMU
 - On an upgrade, run the normal installer once without `-SkipInstall` or `--skip-install`. The post-merge hook only syncs files. If the package is missing, rerun the normal installer. The launcher never invokes npm.
 - For public research, use the mounted tool ending in `__web_search` with `query` and optional `max_results`. Direct `engine: "auto"` tries keyless Bing followed by DuckDuckGo. Check that results match the query and use `__web_fetch` with a public HTTPS URL to confirm a source.
 - To enable Explorer's keyed search order, put a JSON array of engine names such as `["exa","tavily"]` in the git-ignored `~/.agents/t3-team/.runtime/search-engines.json` on each machine. List only engines whose keys are already configured for the search server on that machine. The marker contains engine names only. It does not provision keys or guarantee cooldown behavior.
-- Explorer tries configured Exa, then configured Tavily, then explicit `engine: "auto"`. It skips unlisted engines and uses only `auto` if no keyed engines are known or the marker is missing or malformed. Explicit engine choices and disabled services take priority. Each machine uses its own marker.
+- Explorer reads the marker on the machine running the search. It tries listed engines in order of preference (Exa, then Tavily), then `engine: "auto"`. If the marker is missing, unreadable or invalid, Explorer uses only `auto`. Explicit engine choices and disabled services take priority.
 - Do not collect, store or distribute a shared search key. The default server does not need a paid key. Only the DSH **model** provider requires its normal authentication. The default search process runs with Node file access limited to its package and without DeepSeek API credentials. Do not use the package's file or image tools for local data.
 - To turn off the server, set `DEEPSEEK_DISABLE_MCP=free_search` or put `[{"name":"free_search","disabled":true}]` in `~/.agents/t3-team/deepseek-mcp-servers.local.json`. Keep private overrides in this git-ignored file. A matching entry replaces a default. A custom `DEEPSEEK_MCP_SERVERS_FILE` replaces the base configuration. T3-supplied servers take priority over injected names. For compatibility, disabling `exa` or `tavily` also disables the entire default server because the upstream stdio interface cannot hide individual engines. Restart the DSH instance after changes.
 - Add only the remote services you want to the local JSON array. These open connections at session startup. Without them, use public documentation and repository pages via the search tools. The example below lists all three optional services.
@@ -87,7 +87,7 @@ The standard installer installs [dsh-free-search@1.7.0](https://github.com/DDDMU
 ]
 ```
 
-The doctor checks the local package and probes explicitly configured HTTP MCP servers. It does not use search credits. Validate actual searches separately.
+The doctor checks the local package and probes explicitly configured HTTP MCP servers. Missing package files and invalid configuration fail the check. Optional HTTP service outages and failed handshakes produce warnings. Validate actual searches separately.
 
 ## Verify the installation
 

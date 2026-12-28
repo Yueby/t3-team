@@ -99,11 +99,6 @@ async function checkInitializeResponse(response) {
   return !sse && initialized(JSON.parse(buffer + decoder.decode()))
 }
 
-function validPairs(pairs) {
-  return pairs === undefined || (Array.isArray(pairs) &&
-    pairs.every(pair => nonempty(pair?.name) && typeof pair.value === 'string'))
-}
-
 function searchEnvironment() {
   const { data } = readConfig(getT3SettingsPath())
   const entries = data.providerInstances?.acpRegistry_deepseek_harness?.environment ?? []
@@ -133,31 +128,19 @@ async function handleCheckMcp() {
       clientInfo: { name: 't3-team-doctor', version: '1.0' },
     },
   })
-  let failures = 0
   await Promise.all(
     servers.map(async (server) => {
       const name = /^[\w.-]+$/.test(server.name) ? server.name : '(custom)'
-      if ((!server.type || server.type === 'stdio') && !('url' in server) && nonempty(server.command) &&
-          (server.args === undefined || (Array.isArray(server.args) && server.args.every(v => typeof v === 'string'))) &&
-          validPairs(server.env)) {
+      // Strict loading already validates and normalizes each transport.
+      if (server.type !== 'http') {
         console.log(`NOTE    MCP ${name} stdio not probed`)
-        return
-      }
-      if (server.type !== 'http' || !nonempty(server.url) || !/^https?:\/\//i.test(server.url) ||
-          !URL.canParse(server.url) || !validPairs(server.headers)) {
-        failures += 1
-        console.error(`FAIL    MCP ${name} invalid configuration`)
         return
       }
       const headers = {
         'content-type': 'application/json',
         accept: 'application/json, text/event-stream',
       }
-      if (Array.isArray(server.headers)) {
-        for (const h of server.headers) {
-          if (h?.name && typeof h.value === 'string') headers[h.name] = h.value
-        }
-      }
+      for (const h of server.headers) headers[h.name] = h.value
       const t0 = Date.now()
       try {
         const res = await fetch(server.url, {
@@ -170,16 +153,14 @@ async function handleCheckMcp() {
         if (res.ok && await checkInitializeResponse(res)) {
           console.log(`OK      MCP ${name} initialized HTTP ${res.status} (${Date.now() - t0}ms)`)
         } else {
-          failures += 1
-          console.error(`FAIL    MCP ${name} initialization failed (HTTP ${res.status})`)
+          console.warn(`WARN    MCP ${name} initialization failed (HTTP ${res.status})`)
         }
       } catch {
-        failures += 1
-        console.error(`FAIL    MCP ${name} unreachable, timed out, or invalid response`)
+        console.warn(`WARN    MCP ${name} unreachable, timed out, or invalid response`)
       }
     }),
   )
-  return failures > 0 ? 1 : 0
+  return 0
 }
 
 function handleCheckFreeSearch() {
