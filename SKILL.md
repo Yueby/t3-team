@@ -3,7 +3,7 @@ name: t3-team
 description: >-
   T3 Code ONLY (requires T3 Code's delegate_task MCP tool). Never activate outside T3 Code
   or inside a delegated child thread. Routes multi-agent tasks in a top-level T3 Code thread
-  across 4 specialist roles (@explorer on DeepSeek, @fixer on Codex, @designer on Antigravity,
+  across 4 specialist roles (@explorer on Pi Kimi with DeepSeek Harness fallback, @fixer on Codex, @designer on Antigravity,
   @oracle on Codex; Pi Gemini fallbacks). Load when orchestrating non-trivial work or when the
   user mentions @explorer, @fixer, @designer, or @oracle in T3 Code.
 ---
@@ -25,13 +25,14 @@ Follow T3 Code's tool-selection rules: use `delegate_task` for specialist target
 
 | Role | `delegate_task.role` | `providerInstanceId` | Standard `model` | Standard `target.options` | `isolation` | Role prompt file |
 |---|---|---|---|---|---|---|
-| `@explorer` | `research` | `acpRegistry_deepseek_harness` | `deepseek-flash` *(or `<provider>::<flash-model>`)* | `{"reasoning":"low","sandbox":"read-only"}` | `shared` | `~/.agents/t3-team/roles/explorer.md` |
+| `@explorer` | `research` | `pi` | `<provider>/kimi-k3.2-flash` | `{"thinking":"low"}` | `shared` | `~/.agents/t3-team/roles/explorer.md` |
 | `@fixer` | `implementation` | `codex` | `gpt-6.2-sol` | `{"reasoningEffort":"medium","serviceTier":"priority"}` | `shared` (parallel writers: `worktree`) | `~/.agents/t3-team/roles/fixer.md` |
 | `@designer` | `design` | `antigravity` | `gemini-4-neon` | `{"thought_level":"high"}` | `shared` (parallel writers: `worktree`) | `~/.agents/t3-team/roles/designer.md` |
 | `@oracle` | `review` | `codex` | `gpt-6.3-astra` | `{"reasoningEffort":"high","serviceTier":"priority"}` | `shared` (read-only) | `~/.agents/t3-team/roles/oracle.md` |
 
 - Because a fresh specialist child (`delegate_task` or native subagent) starts without the role prompt (and `delegate_task` receives **only `task`** with no parent history), always read the role's prompt file (`~/.agents/t3-team/roles/<role>.md`) and prepend its role instructions at the top of the prompt, followed by the structured task brief.
-- For `@explorer`, resolve the exact model id on `acpRegistry_deepseek_harness` from `orchestrator_capabilities` in priority order: (1) if any custom provider route (not `deepseek-official::*`) is present, never fall back to `deepseek-official` — pick `<custom>::deepseek-flash` if present, otherwise the custom route whose id contains `flash` (e.g. `<custom>::deepseek-v4.1-flash-1214`) or the sole custom model; (2) if no custom provider route exists, use `deepseek-flash` or `deepseek-official::deepseek-flash` (or the closest official `flash` model if renamed). Always pass `"sandbox":"read-only"`. For a custom Flash route without a `reasoning` option, omit that option when selecting effort automatically. If substituting a non-`deepseek-flash` id, state the chosen model id in the final summary.
+- **Resolve Explorer on Pi**: `<provider>` is a placeholder. In `orchestrator_capabilities` collect distinct full model IDs from eligible Pi instances whose part after the first `/` is exactly `kimi-k3.2-flash`. Ignore labels, substring matches and other drivers. Honor a user-selected full ID first. Otherwise prefer `kimi-api/kimi-k3.2-flash` when present, then the sole matching ID. If multiple nonpreferred IDs remain, ask the user to choose a full ID and reuse it within the thread. Never choose by list order. A truncated list cannot prove uniqueness or absence.
+- Pass the resolved full ID verbatim as `target.model`. Keep the Pi instance as `providerInstanceId`. Verify the selected effort and use `runtimeMode: "approval-required"` with an explicit read-only brief. Forbid writes and mutating tools. Pi can still expose edit tools. See "Cross-Driver Fallback" for missing Kimi, enforced read-only access or missing search tools.
 - Codex roles use `serviceTier: priority` (Codex fast mode) until 2027-01-01, when priority pricing changes. On or after that date use `serviceTier: default` unless the user says otherwise. Keep `@fixer` briefs goal-first with explicit scope.
 - When the user explicitly names a role with `@explorer` / `@fixer` / `@designer` / `@oracle`, treat it as a direct instruction to delegate that part of the work to that role.
 - Explicit user model and effort overrides take priority on every dispatch, including retries and failover. If the requested setting is unsupported or its support cannot be verified, stop and report it.
@@ -48,13 +49,13 @@ After choosing the role and scope, assess each subtask before dispatch. Consider
 
 | Role (primary model and effort option) | Simple | Standard (default) | Complex | Exceptional |
 |---|---|---|---|---|
-| `@explorer` (resolved Flash, `reasoning`) | `low` | `low` | `high` | `max` |
+| `@explorer` (`<provider>/kimi-k3.2-flash`, `thinking`) | `low` | `low` | `high` | `max` |
 | `@fixer` (`gpt-6.2-sol`, `reasoningEffort`) | `low` | `medium` | `high` | `gpt-6.3-astra` / `high` |
 | `@designer` (`gemini-4-neon`, `thought_level`) | `medium` | `high` | `xhigh` | `xhigh` |
 | `@oracle` (`gpt-6.3-astra`, `reasoningEffort`) | `medium` | `high` | `xhigh` | `max` |
 
 - Apply the tier only to the indicated model and effort option. Preserve the role, prompt, isolation, read-only constraints, service-tier rules, and provider routing, including native versus `delegate_task`. Never select `ultra` or `persistent` automatically.
-- Apply explicit user constraints first. Check whether the role's primary driver is already exhausted under "Cross-Driver Fallback". If so, select that role's verified Pi target, including for retries. Otherwise use the primary matrix and verify the selected model against the thread's capabilities before choosing native or `delegate_task` routing. If that model is unavailable, stop and report it. For an unsupported automatic effort, use the nearest supported lower effort on that same model (`low < medium < high < xhigh < max`) and disclose it. If none is available, stop and report, except for the custom Flash omission above.
+- Apply explicit user constraints first. Check "Cross-Driver Fallback" for an exhausted pool or an Explorer exception before dispatch, including retries. Otherwise verify the primary target against the thread's capabilities. If unavailable outside those rules, stop and report. For unsupported automatic effort use the nearest supported lower effort on the same model (`low < medium < high < xhigh < max`) and disclose it. If none is available, stop and report, except for the custom DSH omission below.
 
 ## Same-Driver Failover (multi-account rotation)
 
@@ -62,7 +63,7 @@ Applies to provider failures and confirmed startup cancellations below. Never ha
 
 **Pool** — from the `orchestrator_capabilities` result you already called this thread: every instance whose `driverKind` equals the role's primary instance's `driverKind`, with `canRunChildTask: true` and empty `constraints` (skip disabled ones). Order: primary first, then the rest in the order returned. Keep the same `model`, `target.options`, `role`, and `isolation`; only `providerInstanceId` changes. If the pool has one instance, there is nothing to rotate: report the failure to the user.
 
-`driverKind` can be a generic driver shared by unrelated providers (DeepSeek Harness is `acpRegistry`, which would also match any other ACP-registry agent). For `@explorer`, only accept instances whose `providerInstanceId` starts with `acpRegistry_deepseek`; never rotate into another ACP-registry agent.
+For `@explorer`, rotate only between eligible Pi instances offering the exact Kimi target. DeepSeek Harness uses a generic `acpRegistry` driver. Never rotate into unrelated ACP agents.
 
 **Selected target unavailable on the backup instance** — skip instances that cannot run the already selected model and options, including the effort chosen for the subtask. If no eligible instance remains, report the failure and apply the cross-driver trigger only if its requirements are met.
 
@@ -71,14 +72,14 @@ Applies to provider failures and confirmed startup cancellations below. Never ha
 1. Choose the mode for each `delegate_task` dispatch before batching. Check every role, including parallel work, background tasks, retries, and rotations. When an untried same-driver account supports the selected model and options, the initial startup result is needed this turn. Use `mode: "wait"` with `timeoutMs: 45000` even if other work is ready. Respect user-pinned instances, explicit async requests, and host requirements. For independent work without a compatible spare, default to `mode: "async"`. Required async and native dispatches have no startup check. The wait includes queue time and sets no execution limit on running tasks.
 2. Consider replacement only on that wait's return with **all** of `waitTimedOut: true`, `status: "starting"`, `workState: "working"`, `hasPendingQuestion: false`, `pendingApproval: null`, and `hasPendingChildRuns: false`. Follow the host's `next`. Never infer a stall from silence, a missing model name, or elapsed time alone. Leave queued, running, waiting, and ambiguous states alone.
 3. If replacement is allowed and a compatible spare remains, request `task_cancel` once for the original task ID. Record the ID, reason, and attempted instances. Only a confirmed `cancelled` result for this startup cancellation permits rotation. On `cancel_requested`, report that cancellation is pending and follow `next`. Read `task_status` only on a completion wake. Without confirmation, do not redispatch or poll. If completion won the race, use its result. Never retry a user cancellation.
-4. After confirmation, apply **Retry safety** before any write retry. Reuse the brief, role, model, options and isolation on the next compatible instance with a fresh task ID. Skip the stalled instance for this task and report the switch. A slow start alone never counts as a failed fix, triggers Pi, or justifies cancelling the last eligible instance.
+4. After confirmation, apply **Retry safety** before any write retry. Reuse the brief, role, model, options and isolation on the next compatible instance with a fresh task ID. Skip the stalled instance for this task and report the switch. A slow start alone never counts as a failed fix, triggers cross-driver fallback, or justifies cancelling the last eligible instance.
 
 **What counts as an account failure** (triggers rotation): quota/credit exhausted, rate limit / HTTP 429, auth expired or not logged in, provider/session failed to start, repeated network or timeout errors from the provider. **Not** account failures (never rotate, handle normally): the task's own errors — failing tests, wrong output, bad brief, tool/permission denials, user cancellation.
 
 **Policy**
 1. Quota / rate-limit / auth failure → switch to the next instance immediately (retrying the same exhausted account is pointless).
 2. Transient network/timeout failure → retry once on the same instance, then switch.
-3. Cap per task: an instance that failed with quota / rate-limit / auth is **not tried again** in that task (it will still be exhausted). An instance that failed only with transient network/timeout may be tried once more after the rest of the pool has been tried (at most 2 attempts total). When no instance is left to try, stop and report to the user which instances failed and why.
+3. Cap per task: do not retry an instance that failed with quota / rate-limit / auth. An instance with only transient network or timeout failures gets at most two attempts total. When the pool is exhausted, apply "Cross-Driver Fallback" if eligible. Otherwise stop and report which instances failed and why.
 4. Sticky within a thread: remember the last instance that succeeded for each driver and start the next delegation of that role there, so you do not re-hit an exhausted account on every call. A new thread starts from the primary again (rotation state is not persisted across threads).
 5. Same driver first. Never fall through to a different provider driver (Codex/Antigravity/DeepSeek/Pi/...) automatically, except the explicit entries in "Cross-Driver Fallback"; for any other role, if every same-driver instance fails, report to the user.
 6. If the user names a specific instance, use exactly that one and do not rotate unless they say so.
@@ -89,23 +90,25 @@ Applies to provider failures and confirmed startup cancellations below. Never ha
 
 ## Cross-Driver Fallback (user-authorized, explicit list only)
 
-Only the roles listed here may leave their driver, and only after every instance in the role's same-driver pool has failed with a **quota / credit / rate-limit / auth** failure (see "Same-Driver Failover"; a pool of one counts as exhausted immediately). Transient network/timeout failures alone never trigger a cross-driver switch: follow the same-driver retry rule, then report to the user. Any role or target not listed here still requires asking the user.
+Switch only after every eligible account for the primary target fails with a **quota / credit / rate-limit / auth** error (one account counts), or under the Explorer exceptions below. A slow start, transient network error, timeout, incorrect answer, permission denial or cancellation alone never triggers a cross-driver switch. Respect explicit model, effort and account pins.
 
 | Role | Fallback `providerInstanceId` | `model` | `target.options` |
 |---|---|---|---|
+| `@explorer` | `acpRegistry_deepseek_harness` | `deepseek-flash` | `{"reasoning":"low","sandbox":"read-only"}` |
 | `@fixer` | `pi` | `gemini-api/gemini-helium` | `{"thinking":"high"}` |
 | `@designer` | `pi` | `gemini-api/gemini-4-neon` | `{"thinking":"high"}` |
 | `@oracle` | `pi` | `gemini-api/gemini-4-carbon` | `{"thinking":"high"}` |
 
-- **Verify Pi after an eligible provider error**: reuse the thread's capabilities. If the Pi list was truncated and the target ID or its options cannot be verified, run one targeted `orchestrator_capabilities` lookup with `search: "gemini"` after the error. Cache the result alongside the primary catalog. Require an enabled `pi` with `canRunChildTask: true`, empty constraints and the exact model ID supporting `thinking: high`. If verification fails, stop and report.
+- **Explorer exceptions**: use DSH when no eligible Pi instance offers Kimi (confirmed absent, disabled or unavailable). For a task requiring an enforced read-only sandbox or a search MCP missing from Pi, use DSH for that scope only. With `--no-extensions` assume Pi's built-in MCP extension is off unless the live child has the required tools. Route known gaps directly, or hand off only the missing lookup after the child reports it. Keep local research on Kimi. Missing tools do not exhaust an account.
+- **Verify DSH**: require `acpRegistry_deepseek_harness` with `canRunChildTask: true`, empty constraints and `sandbox: "read-only"` support. Resolve the full ID from the catalog. Prefer `<custom>::deepseek-flash`, then a custom model whose model ID contains `flash`, then the sole custom model. Ask the user if multiple routes tie at the best rank. Never select `deepseek-official::*` if a custom route exists. Otherwise use `deepseek-flash` or `deepseek-official::deepseek-flash`. Map the selected Kimi effort to `reasoning` (low/low/high/max by tier), omitting it only for a custom route without that option and no explicit effort. Always pass `sandbox: "read-only"`. Drop Pi's `thinking` and Pi-specific runtime setting. Report the exact route and reason.
+- A truncated catalog cannot establish absence. Use `search: "flash"` for an Explorer-only initial lookup or after a provider error. A Flash filter may hide other custom DSH routes. Never infer that only official routes exist from filtered results. If a required target cannot be verified, stop and report.
+- **Verify Gemini after an eligible provider error**: reuse the thread's capabilities. If the Pi list was truncated and the target ID or its options cannot be verified, run one targeted `orchestrator_capabilities` lookup with `search: "gemini"` after the error. Cache the result alongside the primary catalog. Require an enabled `pi` with `canRunChildTask: true`, empty constraints and the exact model ID supporting `thinking: high`. If verification fails, stop and report.
 - **Legacy `@fixer` catalog**: select `gemini-api/gemini-4-neon` only when a complete Pi catalog or complete Gemini search confirms that `gemini-api/gemini-helium` is absent. A truncated list cannot establish absence. Report the substitution in the final summary.
-- Pi uses the approved `thinking: high` setting. Difficulty and failed validation never trigger or escalate a Pi fallback. Honor explicit user overrides and report when they prevent use of the approved fallback.
-- All cross-driver fallbacks route to token-billed Gemini models on `pi` under the `gemini-api` provider (do **not** fall back to any Codex OAuth-backed GPT models on `pi`, which share Codex quota). `@explorer` has no cross-driver fallback so it keeps DeepSeek Harness's external search MCPs.
-- Keep each role's `role`, `isolation`, and role prompt file (`fixer.md`, `designer.md`, `oracle.md`) unchanged; only provider, model, and options change. Apply the same "Retry safety" check for partial edits before re-dispatching write-capable roles (`@fixer`, `@designer`).
-- If the fallback instance is unusable (`canRunChildTask: false` or `constraints` non-empty) or the fallback dispatch fails, stop and report to the user. Do not try another Pi model.
-- A new thread starts from the primary again. Within a thread, remember which primary driver pool is exhausted until the user says the quota is back. For each subsequent delegation on that driver, use the requested role's own fallback from the table.
+- Gemini fallbacks use token-billed `gemini-api` with `thinking: high`. Never switch to Pi's Codex OAuth models. Difficulty and validation failures never trigger fallback.
+- Preserve the role, isolation and prompt. Apply "Retry safety" before re-dispatching writers. If the fallback is unusable or fails, stop and report. Never chain fallbacks.
+- Remember exhausted pools within the thread until the user restores access. Scope Kimi exhaustion to the resolved full Pi model ID so other Pi routes stay available. A new thread starts from the primary again.
 - Reporting: add one line to the final summary such as `designer: antigravity exhausted → fell back to pi (gemini-api/gemini-4-neon)` or `oracle: codex exhausted → fell back to pi (gemini-api/gemini-4-carbon)`.
-- T3 Code launches `pi` with `--no-extensions` (so terminal Pi plugins such as `pi-subagents` do not collide with T3 Code), while keeping MCP servers, skills, and context files enabled (`~/.pi/agent/AGENTS.md` gets the managed `t3-team` block and Pi auto-discovers `~/.agents/skills/t3-team/SKILL.md`). Keep all role constraints explicit in the brief anyway; fallback children still have no `pi-subagents` or web-search extensions.
+- Keep T3 Code Pi launch arguments at `--no-extensions`. Skills and context files remain available. Never enable terminal plugins or invoke another agent CLI to bypass a missing tool.
 
 ## Routing
 

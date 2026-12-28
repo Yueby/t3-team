@@ -1,11 +1,14 @@
 // Cross-platform helper called by install.ps1 / install.sh. Modes:
 //   --check         verify deepseek-acp is installed and >= 0.14.0
 //   --check-mcp     handshake the search MCPs from deepseek-mcp-servers.json
-//   --check-t3      read-only check of T3 Code settings.json (DeepSeek Harness proxy, Pi launchArgs)
-//   --configure-t3  write those T3 Code settings (backs up settings.json first)
-// It edits only T3 Code's settings.json; it never modifies deepseek-acp or Pi itself.
+//   --check-t3      read-only check of the DeepSeek Harness proxy, Pi launch args, and Kimi model
+//   --configure-t3  update T3 Code settings and add the missing Kimi model to Pi's models.json
 import { spawnSync } from 'node:child_process'
-import { accessSync, constants, copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs'
+import { randomUUID } from 'node:crypto'
+import {
+  accessSync, constants, existsSync, linkSync, mkdirSync, readFileSync, realpathSync,
+  renameSync, rmSync, statSync, writeFileSync,
+} from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -174,21 +177,179 @@ function getT3SettingsPath() {
   return join(homedir(), '.t3', 'userdata', 'settings.json')
 }
 
-// In T3 Code, Pi can serve both as a top-level orchestrator and as a cross-driver fallback child
-// (@fixer/@designer/@oracle). Launch it with --no-extensions so terminal Pi plugins (e.g.
-// pi-subagents, interactive TUI extensions) do not collide with T3 Code, while keeping MCP servers,
-// skills (~/.agents/skills/t3-team/SKILL.md), and context files (project AGENTS.md +
-// ~/.pi/agent/AGENTS.md) enabled.
-const PI_REQUIRED_FLAGS = ['--no-extensions']
+const PI_REQUIRED_FLAG = '--no-extensions'
 const PI_OBSOLETE_FLAGS = ['--no-mcp', '--no-skills', '--no-context-files']
+const KIMI_PROVIDER = 'kimi-api'
+const KIMI_MODEL_ID = 'kimi-k3.2-flash'
+const KIMI_MODEL = {
+  id: KIMI_MODEL_ID,
+  name: KIMI_MODEL_ID,
+  api: 'openai-completions',
+  compat: { supportsDeveloperRole: false, supportsReasoningEffort: true },
+  input: ['text', 'image'],
+  contextWindow: 1048576,
+  maxTokens: 131072,
+  reasoning: true,
+  thinkingLevelMap: { off: null, minimal: null, low: 'low', medium: null, high: 'high', xhigh: null, max: 'max' },
+}
 
-function splitArgs(value) {
-  return typeof value === 'string' ? value.split(/\s+/).filter(Boolean) : []
+function piLaunchArgs(value = '') {
+  if (typeof value !== 'string') return null
+  // Keep quoted/escaped values intact and treat everything after -- as positional.
+  const parts = value.match(/(?:[^\s"'\\]|"(?:[^"\\]|\\.)*"|'[^']*'|\\.)+|\s+/g) ?? []
+  if (parts.join('') !== value) return null
+  const tokens = parts.filter(part => part.trim())
+  const delimiter = tokens.indexOf('--')
+  const options = delimiter < 0 ? tokens : tokens.slice(0, delimiter)
+  const flag = token => token.replace(/^(["'])(--[\w-]+)\1$/, '$2')
+  const missing = !options.some(token => flag(token) === PI_REQUIRED_FLAG)
+  const obsolete = options.filter(token => PI_OBSOLETE_FLAGS.includes(flag(token)))
+  if (!missing && obsolete.length === 0) return { value, changed: false }
+  const updated = options.filter(token => !PI_OBSOLETE_FLAGS.includes(flag(token)))
+  if (missing) updated.push(PI_REQUIRED_FLAG)
+  if (delimiter >= 0) updated.push(...tokens.slice(delimiter))
+  return { value: updated.join(' '), changed: true }
 }
 
 function hasPiBinary() {
   const probe = process.platform === 'win32' ? 'where' : 'which'
   return spawnSync(probe, ['pi'], { stdio: 'ignore' }).status === 0
+}
+
+function readConfig(path) {
+  let original
+  try {
+    original = readFileSync(path, 'utf8')
+  } catch (error) {
+    if (error.code === 'ENOENT') return { original: null, data: {} }
+    throw error
+  }
+  const data = JSON.parse(original.replace(/^\uFEFF/, ''))
+  if (!isObject(data)) throw new Error('Expected a JSON object')
+  return { original, data }
+}
+
+function writeConfig(path, original, data, label) {
+  if (original !== null) {
+    if (JSON.stringify(JSON.parse(original.replace(/^\uFEFF/, ''))) === JSON.stringify(data)) return
+    path = realpathSync(path)
+  }
+  mkdirSync(dirname(path), { recursive: true })
+  const suffix = new Date().toISOString().replace(/[:.]/g, '-') + '.' + randomUUID()
+  const tmp = path + '.tmp.' + suffix
+  try {
+    writeFileSync(tmp, JSON.stringify(data, null, 2) + '\n', { flag: 'wx', mode: 0o600 })
+    if (original === null) {
+      linkSync(tmp, path)
+    } else {
+      if (readFileSync(path, 'utf8') !== original) throw new Error('Config changed during setup')
+      writeFileSync(path + '.bak.' + suffix, original, { flag: 'wx', mode: 0o600 })
+      renameSync(tmp, path)
+      console.log('BACKUP  ' + label)
+    }
+    console.log('UPDATED ' + label)
+  } finally {
+    rmSync(tmp, { force: true })
+  }
+}
+
+function explicitKimiBaseUrl(value) {
+  if (!nonempty(value)) return null
+  try {
+    const url = new URL(value.trim())
+    if (['http:', 'https:'].includes(url.protocol) && !url.username && !url.password && !url.search && !url.hash) {
+      return value.trim()
+    }
+  } catch {}
+  return null
+}
+
+function handlePiKimi(piInst, checkOnly) {
+  const env = Array.isArray(piInst?.environment) ? piInst.environment : []
+  const piEnv = name => env.find(entry => entry?.name === name)?.value ?? process.env[name]
+  const agentDir = piEnv('PI_CODING_AGENT_DIR') || join(homedir(), '.pi', 'agent')
+  const warn = message => {
+    console.error('WARN    Pi Kimi ' + message)
+    return 2
+  }
+  if (typeof agentDir !== 'string' || !isAbsolute(agentDir)) {
+    return warn('requires an absolute PI_CODING_AGENT_DIR for installer setup.')
+  }
+  const path = join(agentDir, 'models.json')
+
+  let config
+  try {
+    config = readConfig(path)
+    const providers = config.data.providers
+    if (providers !== undefined && (!isObject(providers) || Object.values(providers).some(provider =>
+      !isObject(provider) || (provider.models !== undefined &&
+        (!Array.isArray(provider.models) || provider.models.some(model => !isObject(model) || !nonempty(model.id))))))) {
+      throw new Error('Invalid model configuration')
+    }
+  } catch {
+    return warn('could not read models.json. Fix its JSON or permissions, then rerun setup.')
+  }
+  const { original, data } = config
+  const providers = data.providers ?? {}
+  const matches = Object.entries(providers)
+    .map(([id, provider]) => ({ id, provider, model: provider.models?.find(entry => entry.id === KIMI_MODEL_ID) }))
+    .filter(entry => entry.model)
+  const override = process.env.T3_TEAM_KIMI_PROVIDER
+  let selected
+  if (override !== undefined) {
+    selected = matches.find(entry => entry.id === override)
+    if (!selected) {
+      return warn(`T3_TEAM_KIMI_PROVIDER must name an existing provider with model ${KIMI_MODEL_ID} in models.json.`)
+    }
+  } else {
+    selected = matches.find(entry => entry.id === KIMI_PROVIDER)
+    if (!selected && matches.length > 1) {
+      return warn(`model ${KIMI_MODEL_ID} matches multiple providers in models.json. Set T3_TEAM_KIMI_PROVIDER to the desired provider ID and rerun.`)
+    }
+    selected ??= matches[0]
+  }
+  const modelRef = `${selected?.id ?? KIMI_PROVIDER}/${KIMI_MODEL_ID}`
+  let provider = selected?.provider
+  let model = selected?.model
+
+  if (!model) {
+    if (Object.hasOwn(providers, KIMI_PROVIDER)) provider = providers[KIMI_PROVIDER]
+    const baseUrl = provider?.baseUrl ?? explicitKimiBaseUrl(process.env.KIMI_BASE_URL)
+    if (!provider && !baseUrl) {
+      return warn('needs KIMI_BASE_URL set to your OpenAI-compatible HTTP(S) base URL before running with -ConfigureT3 / --configure-t3.')
+    }
+    if (provider && !nonempty(provider.baseUrl)) {
+      return warn('needs a valid baseUrl in the existing kimi-api provider in models.json.')
+    }
+    if (checkOnly) return warn(`model ${modelRef} is missing. Rerun with -ConfigureT3 / --configure-t3.`)
+
+    provider ??= { baseUrl, api: KIMI_MODEL.api, apiKey: '$KIMI_API_KEY' }
+    model = KIMI_MODEL
+    const updated = {
+      ...data,
+      providers: { ...providers, [KIMI_PROVIDER]: { ...provider, models: [...(provider.models ?? []), model] } },
+    }
+    try {
+      writeConfig(path, original, updated, `Pi models.json (${modelRef})`)
+    } catch {
+      return warn('could not update models.json. Check file permissions and rerun setup.')
+    }
+  }
+
+  if (!nonempty(model.baseUrl ?? provider.baseUrl) || !nonempty(model.api ?? provider.api)) {
+    return warn(`model ${modelRef} needs an API and base URL in models.json.`)
+  }
+  if (model.reasoning !== true || model.thinkingLevelMap?.low === null) {
+    return warn(`model ${modelRef} must support thinking: low. Review reasoning and thinkingLevelMap in models.json.`)
+  }
+  const apiKey = model.apiKey ?? provider.apiKey
+  const reference = typeof apiKey === 'string' && apiKey.match(/^\$(?:([A-Za-z_]\w*)|\{([A-Za-z_]\w*)\})$/)
+  const keyName = reference && (reference[1] ?? reference[2])
+  if (keyName && !nonempty(piEnv(keyName))) {
+    return warn(`model ${modelRef} API key environment variable ${keyName} is missing. Set it in Pi’s T3 Code Environment or the environment that launches T3 Code.`)
+  }
+  console.log(`OK      Pi Kimi model ${modelRef}`)
+  return 0
 }
 
 // Lightweight zero-dependency reader for custom provider names under `llm-pi-ai.providers`
@@ -270,24 +431,22 @@ function handleConfigureT3({ checkOnly }) {
   const proxyPath = join(__dirname, 'deepseek-acp-mcp-proxy.mjs')
   const nodePath = process.execPath
 
-  if (!existsSync(settingsPath)) {
-    if (checkOnly) {
-      console.error(`WARN    T3 Code settings not found (${settingsPath})`)
-      return 2
-    }
-    mkdirSync(dirname(settingsPath), { recursive: true })
+  let settings
+  try {
+    settings = readConfig(settingsPath)
+    if (settings.data.providerInstances !== undefined && !isObject(settings.data.providerInstances)) throw new Error()
+  } catch {
+    console.error(`FAIL    Cannot read T3 Code settings (${settingsPath})`)
+    return 1
+  }
+  const { original, data } = settings
+  if (checkOnly && original === null) {
+    console.error(`WARN    T3 Code settings not found (${settingsPath})`)
+    handlePiKimi(undefined, true)
+    return 2
   }
 
-  let data = {}
-  if (existsSync(settingsPath)) {
-    try {
-      data = JSON.parse(readFileSync(settingsPath, 'utf8'))
-    } catch {
-      console.error(`FAIL    Cannot parse ${settingsPath}`)
-      return 1
-    }
-  }
-
+  const piInst = data.providerInstances?.pi
   const inst = data?.providerInstances?.acpRegistry_deepseek_harness
   const envEntries = Array.isArray(inst?.environment) ? inst.environment : []
   const instanceEnv = name => envEntries.find(e => e?.name === name)?.value
@@ -330,41 +489,25 @@ function handleConfigureT3({ checkOnly }) {
       status = status || 2
     }
 
-    // Pi (optional orchestrator / cross-driver fallback): disable Pi extensions, keep MCP, skills & context files
-    const piInst = data?.providerInstances?.pi
-    if (!piInst) {
-      console.log(
-        'NOTE    T3 Code has no Pi instance (optional Gemini orchestrator / cross-driver fallback); add Pi in T3 Code settings, then re-run with --configure-t3',
-      )
+    if (!isObject(piInst) || piInst.enabled === false) {
+      console.error('WARN    Enable Pi in T3 Code and rerun with -ConfigureT3 / --configure-t3 for the Kimi Explorer.')
+      status = 2
     } else {
-      const piTokens = splitArgs(piInst?.config?.launchArgs)
-      const missing = PI_REQUIRED_FLAGS.filter((f) => !piTokens.includes(f))
-      const obsolete = PI_OBSOLETE_FLAGS.filter((f) => piTokens.includes(f))
-      if (missing.length === 0 && obsolete.length === 0) {
+      const launch = piLaunchArgs(piInst.config?.launchArgs)
+      if (launch && !launch.changed) {
         console.log('OK      T3 Code Pi launchArgs (--no-extensions)')
       } else {
-        const problems = []
-        if (missing.length > 0) problems.push(`missing ${missing.join(' ')}`)
-        if (obsolete.length > 0) problems.push(`remove obsolete ${obsolete.join(' ')}`)
         console.error(
-          `WARN    T3 Code Pi launchArgs (${problems.join('; ')}) — re-run install with -ConfigureT3 / --configure-t3`,
+          'WARN    Check the Pi launch args in T3 Code. Use --no-extensions and rerun with -ConfigureT3 / --configure-t3.',
         )
-        status = status || 2
+        status = 2
       }
     }
-    return status
+    const kimiStatus = handlePiKimi(piInst, true)
+    return status || kimiStatus
   }
 
-  if (existsSync(settingsPath)) {
-    const stamp = new Date().toISOString().replace(/[:.]/g, '-')
-    const backup = `${settingsPath}.bak.${stamp}`
-    copyFileSync(settingsPath, backup)
-    console.log(`BACKUP  ${settingsPath} -> ${backup}`)
-  }
-
-  if (!data.providerInstances || typeof data.providerInstances !== 'object') {
-    data.providerInstances = {}
-  }
+  data.providerInstances ??= {}
   const prev = data.providerInstances.acpRegistry_deepseek_harness || {}
   const prevEnv = Array.isArray(prev.environment) ? [...prev.environment] : []
   if (!prevEnv.some((e) => e?.name === 'DEEPSEEK_ACP_PROMPT_SUGGESTIONS')) {
@@ -403,27 +546,28 @@ function handleConfigureT3({ checkOnly }) {
     },
   }
 
-  // Pi: keep any user-added launch args, drop obsolete --no-mcp/--no-skills/--no-context-files, ensure --no-extensions.
-  const piPrev = data.providerInstances.pi
-  if (piPrev || hasPiBinary()) {
-    const prevPi = piPrev || {}
-    const prevConfig = prevPi.config && typeof prevPi.config === 'object' ? prevPi.config : {}
-    const tokens = splitArgs(prevConfig.launchArgs).filter((t) => !PI_OBSOLETE_FLAGS.includes(t))
-    for (const flag of PI_REQUIRED_FLAGS) if (!tokens.includes(flag)) tokens.push(flag)
-    data.providerInstances.pi = {
-      ...prevPi,
-      driver: prevPi.driver || 'pi',
-      displayName: prevPi.displayName || 'Pi',
-      enabled: prevPi.enabled ?? true,
-      config: { ...prevConfig, launchArgs: tokens.join(' ') },
+  if (piInst !== undefined || hasPiBinary()) {
+    const prevPi = piInst === undefined ? {} : piInst
+    const prevConfig = prevPi?.config === undefined ? {} : prevPi.config
+    const launch = isObject(prevPi) && isObject(prevConfig) && piLaunchArgs(prevConfig.launchArgs)
+    if (launch) {
+      data.providerInstances.pi = {
+        ...prevPi,
+        driver: prevPi.driver || 'pi',
+        displayName: prevPi.displayName || 'Pi',
+        enabled: prevPi.enabled ?? true,
+        config: { ...prevConfig, launchArgs: launch.value },
+      }
+      console.log('OK      T3 Code Pi launchArgs (--no-extensions)')
+    } else {
+      console.error('WARN    Could not update Pi launch args. Check Pi settings in T3 Code and rerun setup.')
     }
-    console.log('UPDATED T3 Code Pi launchArgs (--no-extensions)')
   } else {
     console.log('NOTE    pi CLI not found; skipped Pi launchArgs (install Pi, then re-run --configure-t3)')
   }
 
-  writeFileSync(settingsPath, JSON.stringify(data, null, 2) + '\n', 'utf8')
-  console.log(`UPDATED T3 Code DeepSeek Harness config (${settingsPath})`)
+  writeConfig(settingsPath, original, data, `T3 Code provider settings (${settingsPath})`)
+  handlePiKimi(piInst, false)
   return 0
 }
 

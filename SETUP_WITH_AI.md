@@ -7,7 +7,7 @@
 ## Phase 1: Install Required CLIs & Hardlinks
 
 1. Check whether this repo is already at `~/.agents/t3-team`.
-2. Run the bundled installer (it checks Node.js `>= 22.19.0` — `^24.22.3 || >= 26.13.1` recommended for `@deepseek-ai/dsh@0.3+` — installs missing required CLIs: `@openai/codex`, `agy`, `@deepseek-ai/dsh`, `deepseek-acp >= 0.14.0` — `claude` is optional and never auto-installed — copies files to `~/.agents/t3-team`, installs a `post-merge` git hook, injects the `t3-team` block (between `<!-- t3-team:begin/end -->` markers) into the agent global rules files without touching the rest of them, and creates `SKILL.md` hardlinks; `~/.claude` is synced only if Claude Code is present):
+2. Run the bundled installer. It checks Node.js `>= 22.19.0` (`^24.22.3 || >= 26.13.1` recommended for DSH) and installs missing `@openai/codex`, `agy`, `@earendil-works/pi-coding-agent`, `@deepseek-ai/dsh` and `deepseek-acp >= 0.14.0`. It copies the pack, installs a `post-merge` hook, syncs managed rules blocks and creates `SKILL.md` hardlinks. Claude remains optional. If this machine needs a new Kimi endpoint, see section 2.5 before running or rerun with the same flag afterward.
    - **Windows (PowerShell)**:
      ```powershell
      powershell -ExecutionPolicy Bypass -File "$HOME\.agents\t3-team\install.ps1" -ConfigureT3
@@ -24,7 +24,9 @@
 
 ---
 
-## Phase 2: Configure DeepSeek Harness ACP & External Search MCPs in T3 Code
+## Phase 2: Configure Pi Kimi, DeepSeek Harness & External Search in T3 Code
+
+`@explorer` defaults to Pi Kimi (section 2.5). Configure DSH as well for fallback, enforced read-only tasks and searches needing the tools below.
 
 `deepseek-acp` does **not** include built-in web/doc search tools. This pack solves that with `deepseek-acp-mcp-proxy.mjs`, which injects every server in `~/.agents/t3-team/deepseek-mcp-servers.json` into ACP `session/new`, `session/load`, `session/resume`, and `session/fork` calls (while `deepseek-acp >= 0.14.0` natively handles `reasoning` `thought_level` categorization).
 
@@ -64,7 +66,7 @@ Inspect T3 Code's settings file (`%USERPROFILE%\.t3\userdata\settings.json` on W
   - **DSH 0.2+ precedence caveat**: `~/.dsh/.credentials.yaml` **overrides** the `DEEPSEEK_API_KEY` env var passed from T3 Code. If you ever rotate keys after running `--setup`, re-run `deepseek-acp --setup` (or remove `DEEPSEEK_API_KEY` from `~/.dsh/.credentials.yaml`).
 - **Custom OpenAI-compatible gateway (any provider name & flash model id)**:
   - Define your provider (e.g. `deepseek-api`, model `deepseek-flash` or a versioned flash id such as `deepseek-v4.1-flash-1214`, `apiKeyEnv: DEEPSEEK_API_KEY`) under `llm-pi-ai.providers` in machine-local `~/.dsh/deepseek-acp/settings.yaml`.
-  - When a single custom provider is defined there, `-ConfigureT3` / `--configure-t3` automatically sets `DEEPSEEK_ACP_PROVIDER=<that-provider>` if unset (and `DEEPSEEK_BASE_URL` is not needed). `@explorer` automatically resolves the custom `flash` route from `orchestrator_capabilities` regardless of provider name or versioned model id (so you do not need to edit git-tracked `SKILL.md`).
+  - When a single custom provider is defined there, `-ConfigureT3` / `--configure-t3` sets `DEEPSEEK_ACP_PROVIDER` if unset. With multiple providers, preserve an existing selection or ask which one to use. For DSH fallback, resolve `<custom>::deepseek-flash` from the live catalog before versioned Flash routes. Ask on ties and keep the full ID, including its provider prefix.
 - **Official / direct DeepSeek route (`deepseek-official`)**:
   - Leave `DEEPSEEK_ACP_PROVIDER` unset; only set `DEEPSEEK_BASE_URL` if using a custom DeepSeek-compatible base URL.
 - **Optional DSH / Proxy environment variables** (set in T3 Code -> DeepSeek Harness -> Environment only when needed):
@@ -77,7 +79,7 @@ Inspect T3 Code's settings file (`%USERPROFILE%\.t3\userdata\settings.json` on W
 
 ### 2.3 Verify / Customize DSH Search MCPs (`deepseek-mcp-servers.json`)
 
-Default read-only search MCPs mounted on `@explorer`:
+Default read-only search MCPs mounted on the DSH fallback:
 - `context7` (`https://mcp.context7.com/mcp`) — up-to-date library/framework docs
 - `deepwiki` (`https://mcp.deepwiki.com/mcp`) — GitHub repository architecture & wiki docs
 - `gh_grep` (`https://mcp.grep.app`) — literal code search across public GitHub repos
@@ -98,39 +100,33 @@ Only if the user also uses standalone `dsh` / `dsh-tui` outside T3 Code:
 
 ---
 
-### 2.5 Optional: Pi as Gemini Orchestrator & Cross-Driver Fallback (`@fixer`, `@designer`, `@oracle`)
+### 2.5 Pi Kimi for Explorer
 
-`SKILL.md` ("Cross-Driver Fallback") sends `@fixer` to `gemini-api/gemini-helium`, `@designer` to `gemini-api/gemini-4-neon`, and `@oracle` to `gemini-api/gemini-4-carbon` on `pi` (all `thinking: high`) only after every instance of the role's primary driver fails with quota / credit / rate-limit / auth errors. If Helium is absent from a legacy Pi catalog, `@fixer` can use Neon with `thinking: high` and report the substitution. A failed Pi dispatch ends the fallback. Pi can also act as the top-level Orchestrator in T3 Code. Skip this section if the user does not use Pi.
+1. Verify `pi --version`. If automatic installation failed, run `npm install -g @earendil-works/pi-coding-agent` and check that `pi` is on the PATH visible to T3 Code.
+2. Check provider names and model IDs in the machine-local `~/.pi/agent/models.json`. If T3 Code uses a custom `PI_CODING_AGENT_DIR`, set the same absolute path in the installer environment. Preserve endpoints and credentials. Never print the file or copy keys.
+   - Match the exact model ID `kimi-k3.2-flash` across all providers. Prefer a matching `kimi-api`. Otherwise reuse the sole match, even if another provider named `kimi-api` exists without the model.
+   - With multiple nonpreferred matches, ask which one to use. For setup and doctor checks, set `$env:T3_TEAM_KIMI_PROVIDER = 'moonshot'` (PowerShell) or `export T3_TEAM_KIMI_PROVIDER=moonshot` (Bash), substituting the chosen provider name. This selects an existing match only. Use the full ID, e.g. `moonshot/kimi-k3.2-flash`, for the T3 child. Never rename providers or duplicate the model to resolve ambiguity.
+3. Only if no provider offers this model, add it to the existing `kimi-api` or configure a new `kimi-api`. For a new provider, obtain the user's trusted OpenAI-compatible API base URL serving `kimi-k3.2-flash`. Set `$env:KIMI_BASE_URL = '<API base URL>'` in PowerShell or `export KIMI_BASE_URL='<API base URL>'` in Bash for the installer. Use a URL without credentials or query parameters. Never guess a relay or assume DSH credentials cover Kimi. Supply `KIMI_API_KEY` through the Pi provider's sensitive environment in T3 Code or a secure inherited environment. The local configuration references `$KIMI_API_KEY` by name. Never request a key in chat.
+4. Rerun Phase 1 with `-ConfigureT3` / `--configure-t3` to add the missing model and configure Pi. If the endpoint is unavailable, report the missing input and retain DSH fallback. Verify `pi --no-extensions --list-models kimi-k3.2-flash` shows the selected provider and exact model. Listing a model alone does not verify credentials.
+5. Enable T3 Code provider `pi`. Verify `providerInstances.pi.config.launchArgs` includes `--no-extensions`. Review any explicit extension flags for conflicts. Keep this setting scoped to T3 Code. Terminal Pi plugins and standalone subagent rules must stay out of T3 Code. Keep skills and context files enabled. Pi 1.12 also disables the built-in MCP extension with this flag. Use DSH for missing search tools. Do not re-enable extensions to supply them.
+6. Restart T3 Code if settings or environment changed. Run the doctor again and verify both targets in Phase 3.
 
-1. **Pi CLI** (`pi`) must be installed (the installer does not install it) and have a token-billed Gemini model provider named `gemini-api` in `~/.pi/agent/models.json`. Configure `gemini-api/gemini-helium`, `gemini-api/gemini-4-neon`, and `gemini-api/gemini-4-carbon` with `thinking: high` support per model. A legacy catalog can omit Helium and use Neon for `@fixer`. The optional `deepseek-api` provider can expose `deepseek-api/deepseek-flash`. Keep provider names consistent across machines (avoid built-in Pi provider names such as `google` or `deepseek`). That file holds API keys and is machine-local: ask the user for it or have them configure it; **never** commit it or copy keys into `~/.agents/t3-team/`.
-2. In T3 Code, add / enable the **Pi** provider instance (`providerInstanceId: pi`).
-3. **Disable Pi terminal extensions only (`--no-extensions`).** In T3 Code, Pi should not load terminal plugins such as `pi-subagents` or interactive TUI extensions (they collide with T3 Code's `delegate_task`), **but** it should keep MCP servers, skills (Pi auto-discovers `~/.agents/skills/t3-team/SKILL.md`), and context files (project `AGENTS.md` + `~/.pi/agent/AGENTS.md`, which the installer syncs with the managed `t3-team` block). Run:
-   ```powershell
-   powershell -ExecutionPolicy Bypass -File "$HOME\.agents\t3-team\install.ps1" -ConfigureT3
-   ```
-   (macOS / Linux: `bash "$HOME/.agents/t3-team/install.sh" --configure-t3`.) It sets `providerInstances.pi.config.launchArgs` to:
-   ```text
-   --no-extensions
-   ```
-   Extra args the user already has (e.g. `--approve`) are kept, and obsolete `--no-mcp` / `--no-skills` / `--no-context-files` flags are removed automatically. If no `pi` instance exists in `settings.json` it is created only when the `pi` CLI is on `PATH`; otherwise the step prints a NOTE and you re-run it after adding Pi. `-Check` / `--check` reports `OK` / `WARN` for these args and a plain `NOTE` when Pi is not configured.
-4. **Scope-guard standalone Pi subagent rules.** If `~/.pi/agent/AGENTS.md` has a standalone Pi subagent routing section (e.g. routing UI to a `designer` subagent or lookup to `scout`), add a guard stating it applies only in standalone terminal Pi when `pi-subagents` is loaded and must be ignored inside T3 Code.
-5. This only affects Pi sessions started by T3 Code; the user's own terminal `pi` keeps all its plugins. Restart T3 Code (or start a new thread) so new Pi sessions pick up the args.
+**Optional Gemini fallbacks**: configure token-billed `gemini-api/gemini-helium` (Fixer), `gemini-api/gemini-4-neon` (Designer) and `gemini-api/gemini-4-carbon` (Oracle) with `thinking: high`. Follow the legacy Helium exception in `SKILL.md`. These models are independent of Kimi.
 
 ## Phase 3: Provider Logins & Live Verification in T3 Code
 
 1. Ask the user to sign in and enable the providers in T3 Code (restart T3 Code after editing `settings.json`):
    - **Codex** (`codex`)
    - **Antigravity** (`antigravity`)
-   - **DeepSeek Harness** (`acpRegistry_deepseek_harness`)
-   - *(Optional)* **Pi** (`pi`) — for Gemini cross-driver fallbacks (`@fixer`, `@designer`, `@oracle`)
+   - **Pi** (`pi`) — Kimi for Explorer
+   - **DeepSeek Harness** (`acpRegistry_deepseek_harness`) — Explorer fallback
    - *(Optional)* **Claude** (`claudeAgent`) — no longer required by any role
 2. Inside a T3 Code thread, use the result from `orchestrator_capabilities` (call it if you have not already) and verify:
    - All active `providerInstanceId` values match `~/.agents/t3-team/SKILL.md`.
-   - Verify each Standard primary model and its options in the `SKILL.md` role table, applying the custom Flash exception there. Report unsupported targets before changing any model preferences. If customizing models, align the role table, difficulty matrix, and final retry targets.
-   - Simple, Complex, and Exceptional settings are optional for setup. Verify those targets when selected, including the Exceptional `@fixer` model. Check Pi fallbacks separately in step 4.
+   - Verify each Standard primary target and the DSH fallback against `SKILL.md`. Check other tiers when selected. Report unverified routes if the catalog is truncated. Prefer `search: "flash"` for the initial Explorer lookup.
    - *(Optional)* If the user has several accounts of one provider (e.g. a second Antigravity login), confirm each shows up as its own instance with `canRunChildTask: true`; "Same-Driver Failover" in `SKILL.md` rotates between them automatically.
-3. Run a minimal read-only smoke test on `@explorer` (e.g., ask it to confirm which external search MCP tools are mounted) to verify `deepseek-acp-mcp-proxy.mjs` + `deepseek-mcp-servers.json` start cleanly with zero errors.
-4. *(If Pi is used, see 2.5)* Verify `pi` has `canRunChildTask: true`, empty `constraints`, and the exact model IDs from §2.5 with `thinking: high`. Report unverified routes if the catalog is truncated. After an eligible provider error, the orchestrator may use a single targeted `search: "gemini"` capabilities call to verify missing entries. Use legacy Neon for `@fixer` only when a complete result confirms Helium is absent. For the live Pi smoke test, ask a read-only child to list its tools and verify that terminal extensions such as `pi-subagents` are absent.
+3. Verify `pi` and DSH both allow child tasks with empty constraints. Use the resolved `<provider>/kimi-k3.2-flash` from the live Pi catalog with `thinking: low` and `runtimeMode: "approval-required"`. Ask the child to read one known file, report a specific line and list available tools. Confirm terminal extensions are absent. Pi's read-only brief and approval mode do not enforce a sandbox.
+4. Test the DSH fallback independently with the resolved Flash route and `sandbox: "read-only"`. Verify the four expected search tools (subject to local overrides) and call one with a public query. Report missing tools. Check optional Gemini targets separately if configured.
 
 ---
 
@@ -149,10 +145,11 @@ If the user has local MCP servers (e.g., project tooling, database, editor bridg
 ## Completion Checklist
 
 Report back to the user with:
-- [ ] Node.js version & required CLIs (`codex`, `agy`, `dsh`, `deepseek-acp`) status (`claude` optional)
+- [ ] Node.js version & required CLIs (`codex`, `agy`, `pi`, `dsh`, `deepseek-acp`) status (`claude` optional)
 - [ ] Rules blocks present in the agents' global rules files and `SKILL.md` hardlinks verified intact (`~/.claude` synced only when present)
 - [ ] T3 Code `acpRegistry_deepseek_harness` pointing to `deepseek-acp-mcp-proxy.mjs`
-- [ ] *(If Pi is used)* T3 Code `pi` instance has `launchArgs` set to `--no-extensions` (MCP, skills & context files enabled), `~/.pi/agent/AGENTS.md` has the `t3-team` block, and each Pi fallback model in §2.5 is available by exact ID with `thinking: high` support (legacy catalogs may use Neon for `@fixer` only when Helium is absent)
+- [ ] Pi launch args include `--no-extensions`, Pi has the managed rules block, and a live read succeeded with the resolved `<provider>/kimi-k3.2-flash` and `thinking: low`
+- [ ] DSH Flash fallback verified separately with `sandbox: "read-only"`
 - [ ] DSH credentials & env vars verified (`DEEPSEEK_API_KEY` via `deepseek-acp --setup` or T3 env, plus `DEEPSEEK_BASE_URL` if using a custom endpoint)
 - [ ] Search MCPs (`context7`, `deepwiki`, `gh_grep`, `exa`) verified reachable / customized
 - [ ] Any remaining interactive steps (e.g., T3 Code restart, provider sign-in, API keys)

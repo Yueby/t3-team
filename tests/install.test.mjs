@@ -1,13 +1,17 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { copyFileSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync,
+import { chmodSync, copyFileSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync,
   lstatSync, realpathSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import test from 'node:test'
 
 const windows = process.platform === 'win32'
-const bash = windows ? join(process.env.ProgramFiles, 'Git', 'bin', 'bash.exe') : 'bash'
+const gitExecPath = windows && spawnSync('git', ['--exec-path'], { encoding: 'utf8' }).stdout?.trim()
+const bash = !windows ? 'bash' : [
+  join(process.env.ProgramFiles, 'Git', 'bin', 'bash.exe'),
+  gitExecPath && resolve(gitExecPath, '..', '..', '..', 'bin', 'bash.exe'),
+].find(path => path && existsSync(path))
 const begin = '<!-- t3-team:begin -->'
 const end = '<!-- t3-team:end -->'
 const heading = '## Multi-agent orchestration (T3 Code only)'
@@ -30,16 +34,23 @@ function fixture(t, shell) {
   const hook = join(target, '.git', 'hooks', 'post-merge')
   const skill = join(target, 'SKILL.md')
   const role = join(target, 'roles', 'fixer.md')
+  const piDir = join(home, 'custom pi')
+  const bin = join(dir, 'bin')
+  const npmLog = join(dir, 'npm.log')
   const script = shell === 'bash' ? 'install.sh' : 'install.ps1'
-  // Minimal source fixture excludes setup-helper, so no real settings, npm or HTTP are used.
+  // Minimal source fixture excludes setup-helper, so no real settings or HTTP are used.
   put(join(src, 'T3_RULES.md'), heading + '\nmanaged\n')
   put(join(src, 'SKILL.md'), 'skill')
   put(join(src, 'roles', 'fixer.md'), 'v1')
   copyFileSync(resolve(import.meta.dirname, '..', script), join(src, script))
   mkdirSync(dirname(hook), { recursive: true })
 
-  function run({ from = src, mcp = false, fail = false } = {}) {
-    const env = { ...process.env, HOME: home, USERPROFILE: home, TEST_HOME: home, TEST_SRC: from }
+  function run({ from = src, mcp = false, fail = false, install = false } = {}) {
+    const env = {
+      ...process.env, HOME: home, USERPROFILE: home, LOCALAPPDATA: join(home, 'local'),
+      PI_CODING_AGENT_DIR: piDir, TEST_HOME: home, TEST_SRC: from, TEST_BIN: bin,
+      TEST_NODE: process.execPath, TEST_NPM_LOG: npmLog, TEST_INSTALL: install ? '1' : '0',
+    }
     delete env.BASH_ENV
     let result
     if (shell === 'bash') {
@@ -48,9 +59,17 @@ function fixture(t, shell) {
         if command -v cygpath >/dev/null; then
           TEST_HOME=$(cygpath -u "$TEST_HOME")
           TEST_SRC=$(cygpath -u "$TEST_SRC")
+          TEST_BIN=$(cygpath -u "$TEST_BIN")
+          TEST_NODE=$(cygpath -u "$TEST_NODE")
+          TEST_NPM_LOG=$(cygpath -u "$TEST_NPM_LOG")
+          PI_CODING_AGENT_DIR=$(cygpath -u "$PI_CODING_AGENT_DIR")
         fi
         export HOME="$TEST_HOME"
         [ "$HOME" -ef "$PWD/home" ] || exit 99
+        if [ "$TEST_INSTALL" = 1 ]; then
+          export PATH="$TEST_BIN:/usr/bin:/bin"
+          exec bash "$TEST_SRC/install.sh"
+        fi
         exec bash "$TEST_SRC/install.sh" --skip-install
       `], { cwd: dir, env, encoding: 'utf8' })
     } else {
@@ -58,7 +77,8 @@ function fixture(t, shell) {
         $ErrorActionPreference = 'Stop'
         Set-Variable -Name HOME -Scope Global -Force -Value $env:TEST_HOME
         if ($HOME -ne (Join-Path $PWD 'home')) { exit 99 }
-        & (Join-Path $env:TEST_SRC 'install.ps1') -SkipInstall ${mcp ? '-LinkAntigravityMcp' : ''}
+        if ($env:TEST_INSTALL -eq '1') { $env:Path = "$env:TEST_BIN;$env:SystemRoot\\System32" }
+        & (Join-Path $env:TEST_SRC 'install.ps1') ${install ? '' : '-SkipInstall'} ${mcp ? '-LinkAntigravityMcp' : ''}
       `], { cwd: dir, env, encoding: 'utf8' })
     }
     if (result.error) throw result.error
@@ -71,11 +91,11 @@ function fixture(t, shell) {
     }
     return output
   }
-  return { home, src, target, rules, link, hook, skill, role, run }
+  return { home, src, target, rules, link, hook, skill, role, piDir, bin, npmLog, run }
 }
 
 for (const shell of ['bash', 'powershell']) {
-  const skip = shell === 'powershell' ? !windows : windows && !existsSync(bash)
+  const skip = shell === 'powershell' ? !windows : !bash
   test(shell + ' installs, upgrades in place, and preserves user content', { skip }, t => {
     const f = fixture(t, shell)
     const custom = join(f.target, 'roles', 'local.md')
@@ -112,6 +132,39 @@ for (const shell of ['bash', 'powershell']) {
       f.run({ fail: true })
       assert.equal(read(f.rules), rules)
     }
+  })
+
+  test(shell + ' installs Pi once with npm and syncs rules to PI_CODING_AGENT_DIR', { skip }, t => {
+    const f = fixture(t, shell)
+    const agents = ['codex', 'agy', 'dsh', 'deepseek-acp']
+    if (shell === 'bash') {
+      const stub = (name, body) => {
+        const file = join(f.bin, name)
+        put(file, '#!/bin/sh\n' + body + '\n')
+        chmodSync(file, 0o755)
+      }
+      for (const agent of agents) stub(agent, 'exit 0')
+      stub('node', 'exec "$TEST_NODE" "$@"')
+      stub('npm', [
+        '[ "$*" = "install -g @earendil-works/pi-coding-agent" ] || exit 98',
+        'echo "$*" >> "$TEST_NPM_LOG"',
+        'cp -p "$TEST_BIN/codex" "$TEST_BIN/pi"',
+      ].join('\n'))
+    } else {
+      for (const agent of agents) put(join(f.bin, agent + '.cmd'), '@exit /b 0\r\n')
+      put(join(f.bin, 'node.cmd'), '@"%TEST_NODE%" %*\r\n')
+      put(join(f.bin, 'npm.cmd'), [
+        '@echo off',
+        'if not "%*"=="install -g @earendil-works/pi-coding-agent" exit /b 98',
+        '>>"%TEST_NPM_LOG%" echo %*',
+        'copy /y "%TEST_BIN%\\codex.cmd" "%TEST_BIN%\\pi.cmd" >nul',
+      ].join('\r\n') + '\r\n')
+    }
+    assert.match(f.run({ install: true }), /INST +Pi \(@earendil-works\/pi-coding-agent\)/)
+    assert.match(f.run({ install: true }), /OK +Pi \(@earendil-works\/pi-coding-agent\)/)
+    assert.equal(read(f.npmLog).trim(), 'install -g @earendil-works/pi-coding-agent')
+    assert.match(read(join(f.piDir, 'AGENTS.md')), /managed/)
+    assert.equal(existsSync(join(f.home, '.pi')), false)
   })
 }
 

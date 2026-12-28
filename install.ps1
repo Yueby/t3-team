@@ -18,7 +18,8 @@ function Refresh-SessionPath {
     (Join-Path $HOME ".local\bin"),
     (Join-Path $env:LOCALAPPDATA "agy\bin")
   ) | Where-Object { $_ -and (Test-Path -LiteralPath $_) }
-  $parts = @($machinePath, $userPath) + $extraDirs | Where-Object { $_ }
+  $parts = (@($env:Path -split ";") + @($machinePath -split ";") + @($userPath -split ";") + $extraDirs) |
+    Where-Object { $_ } | Select-Object -Unique
   $env:Path = ($parts -join ";")
 }
 
@@ -41,7 +42,8 @@ $ruleFiles = @(
   (Join-Path $HOME ".gemini\GEMINI.md")
 )
 $claudeRuleFile = Join-Path $HOME ".claude\CLAUDE.md"
-$piRuleFile = Join-Path $HOME ".pi\agent\AGENTS.md"
+$piAgentDir = if ($env:PI_CODING_AGENT_DIR) { $env:PI_CODING_AGENT_DIR } else { Join-Path $HOME ".pi\agent" }
+$piRuleFile = Join-Path $piAgentDir "AGENTS.md"
 
 $skillLinks = @(
   (Join-Path $HOME ".codex\skills\t3-team\SKILL.md"),
@@ -57,13 +59,14 @@ function Test-ClaudePresent {
 
 function Test-PiPresent {
   $found = Test-CommandOrPaths -CommandName "pi"
-  return [bool]$found -or (Test-Path -LiteralPath (Join-Path $HOME ".pi\agent"))
+  return [bool]$found -or (Test-Path -LiteralPath $piAgentDir -PathType Container)
 }
 
 $tools = @(
   @{ Label = "Claude Code (claude)"; Cmd = "claude"; Fallbacks = @((Join-Path $HOME ".local\bin\claude.exe")); Optional = $true; Installer = { Invoke-Expression (Invoke-RestMethod -Uri "https://claude.ai/install.ps1") } },
   @{ Label = "Codex (@openai/codex)"; Cmd = "codex"; Fallbacks = @(); Optional = $false; Installer = { npm install -g @openai/codex } },
   @{ Label = "Antigravity CLI (agy)"; Cmd = "agy"; Fallbacks = @((Join-Path $env:LOCALAPPDATA "agy\bin\agy.exe")); Optional = $false; Installer = { Invoke-Expression (Invoke-RestMethod -Uri "https://antigravity.google/cli/install.ps1") } },
+  @{ Label = "Pi (@earendil-works/pi-coding-agent)"; Cmd = "pi"; Fallbacks = @(); Optional = $false; Installer = { npm install -g @earendil-works/pi-coding-agent } },
   @{ Label = "DeepSeek Harness (@deepseek-ai/dsh)"; Cmd = "dsh"; Fallbacks = @(); Optional = $false; Installer = { npm install -g @deepseek-ai/dsh@latest } },
   @{ Label = "DeepSeek ACP (deepseek-acp)"; Cmd = "deepseek-acp"; Fallbacks = @(); Optional = $false; Installer = { npm install -g deepseek-acp@latest } }
 )
@@ -228,7 +231,7 @@ if ($Check) {
   if (Test-PiPresent) {
     if (-not (Test-ManagedRules -Path $piRuleFile -Block $rulesBlock)) { $checkFail++ }
   } else {
-    Write-Host "NOTE    skipping optional ~/.pi/agent/AGENTS.md (Pi not installed)"
+    Write-Host "NOTE    skipping Pi rules (Pi not installed)"
   }
 
   $hookPath = Join-Path $targetRoot ".git\hooks\post-merge"
@@ -397,7 +400,7 @@ if (Test-ClaudePresent) {
 if (Test-PiPresent) {
   Set-ManagedRules -Path $piRuleFile -Block $rulesBlock
 } else {
-  Write-Host "NOTE    skipping optional ~/.pi/agent/AGENTS.md (Pi not installed)"
+  Write-Host "NOTE    skipping Pi rules (Pi not installed)"
 }
 
 # 3. Install git post-merge hook so `git pull` never silently leaves broken hardlinks
@@ -444,10 +447,10 @@ if ((Test-Path -LiteralPath $patchHelper) -and (Get-Command node -ErrorAction Si
   }
 }
 
-# 5. Optional: configure T3 Code settings.json for DeepSeek Harness proxy
+# 5. Optional: configure T3 Code providers and Pi's Kimi model
 if ($ConfigureT3 -and (Test-Path -LiteralPath $patchHelper) -and (Get-Command node -ErrorAction SilentlyContinue)) {
   Write-Host ""
-  Write-Host "=== Step 4: Configuring T3 Code settings.json ==="
+  Write-Host "=== Step 4: Configuring T3 Code and Pi Kimi ==="
   & node $patchHelper --configure-t3
   if ($LASTEXITCODE -ne 0) {
     $failures.Add("configure-t3") | Out-Null
@@ -477,7 +480,8 @@ $proxyPath = Join-Path $targetRoot "deepseek-acp-mcp-proxy.mjs"
 Write-Host ""
 Write-Host "=== Done! Next steps in T3 Code ==="
 Write-Host "1. Configure DeepSeek API Key (first-time setup): run 'deepseek-acp --setup' in terminal (or set DEEPSEEK_API_KEY in T3 Code -> DeepSeek Harness -> Environment)."
-Write-Host "2. Sign in / enable providers in T3 Code: Codex, Antigravity, DeepSeek Harness (plus Pi for Gemini fallbacks; Claude is optional)."
+Write-Host "2. Enable Pi (--no-extensions), DeepSeek Harness, Codex and Antigravity in T3 Code. Keep the existing provider for kimi-k3.2-flash."
+Write-Host "   For a new kimi-api provider, set KIMI_BASE_URL before running with -ConfigureT3 and supply KIMI_API_KEY in Pi's T3 Code Environment or the environment that launches T3 Code."
 Write-Host "3. In T3 Code -> DeepSeek Harness provider settings (auto-configured if you passed -ConfigureT3):"
 Write-Host "   commandPath : $nodePath"
 Write-Host "   commandArgs : [$proxyPath]"

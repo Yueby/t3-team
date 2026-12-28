@@ -20,8 +20,13 @@ test('Standard targets match the matrix and Fixer escalates on the same driver',
     const [, role, key] = label.match(/^(@\w+) \(.+, (\w+)\)$/)
     const [, , provider, model, options] = roster.find(row => row[0] === role)
     assert.equal(JSON.parse(options)[key], standard)
-    if (role === '@explorer') assert.equal(JSON.parse(options).sandbox, 'read-only')
-    else assert.ok(label.includes(model))
+    assert.ok(label.includes(model))
+    if (role === '@explorer') {
+      assert.equal(provider, 'pi')
+      assert.equal(model, '<provider>/kimi-k3.2-flash')
+      assert.deepEqual(JSON.parse(options), { thinking: 'low' })
+      assert.deepEqual([simple, standard, complex, exceptional], ['low', 'low', 'high', 'max'])
+    }
     if (role === '@fixer') {
       assert.equal(provider, 'codex')
       assert.equal(exceptional, 'gpt-6.3-astra / high')
@@ -32,14 +37,34 @@ test('Standard targets match the matrix and Fixer escalates on the same driver',
   }
 })
 
-test('Pi fallback is restricted to the three approved Gemini routes at high', () => {
+test('Explorer resolves exact Pi model IDs, separates provider names from instances and asks on ties', () => {
+  const rule = skill.slice(skill.indexOf('**Resolve Explorer on Pi**'), skill.indexOf('### Difficulty'))
+  assert.match(rule, /after the first `\/` is exactly `kimi-k3\.2-flash`/)
+  assert.match(rule, /prefer `kimi-api\/kimi-k3\.2-flash`.*sole matching ID/)
+  assert.match(rule, /multiple nonpreferred IDs remain, ask the user/)
+  assert.match(rule, /truncated list cannot prove uniqueness or absence/)
+  assert.match(rule, /full ID verbatim as `target.model`.*Pi instance as `providerInstanceId`/)
+  assert.match(skill, /Prefer `<custom>::deepseek-flash`.*multiple routes tie/)
+})
+
+test('Explorer falls back to read-only DSH and only the other three roles use Gemini', () => {
   const fallback = rows('Cross-Driver Fallback (user-authorized')
   assert.deepEqual(fallback.map(([role, provider, model, options]) =>
     [role, provider, model, JSON.parse(options)]), [
+    ['@explorer', 'acpRegistry_deepseek_harness', 'deepseek-flash', { reasoning: 'low', sandbox: 'read-only' }],
     ['@fixer', 'pi', 'gemini-api/gemini-helium', { thinking: 'high' }],
     ['@designer', 'pi', 'gemini-api/gemini-4-neon', { thinking: 'high' }],
     ['@oracle', 'pi', 'gemini-api/gemini-4-carbon', { thinking: 'high' }],
   ])
+})
+
+test('Explorer separates missing search tools from account failure and keeps Pi read-only instructions', () => {
+  const prompt = readFileSync(new URL('../roles/explorer.md', import.meta.url), 'utf8')
+  assert.match(skill, /runtimeMode: "approval-required"/)
+  assert.match(skill, /Missing tools do not exhaust an account/)
+  assert.match(skill, /Never select .*deepseek-official.* if a custom route exists/)
+  assert.match(prompt, /READ-ONLY/)
+  assert.match(prompt, /missing tool and outstanding lookup/)
 })
 
 test('startup wait eligibility is decided per dispatch, including parallel work and retries', () => {

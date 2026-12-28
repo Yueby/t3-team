@@ -24,7 +24,8 @@ RULE_FILES=(
   "$HOME/.gemini/GEMINI.md"
 )
 CLAUDE_RULE_FILE="$HOME/.claude/CLAUDE.md"
-PI_RULE_FILE="$HOME/.pi/agent/AGENTS.md"
+PI_AGENT_DIR="${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}"
+PI_RULE_FILE="$PI_AGENT_DIR/AGENTS.md"
 
 SKILL_LINKS=(
   "$HOME/.codex/skills/t3-team/SKILL.md"
@@ -38,7 +39,7 @@ has_claude() {
 }
 
 has_pi() {
-  find_tool "pi" >/dev/null 2>&1 || [ -d "$HOME/.pi/agent" ]
+  find_tool "pi" >/dev/null 2>&1 || [ -d "$PI_AGENT_DIR" ]
 }
 
 find_tool() {
@@ -195,6 +196,7 @@ if [ "$CHECK_ONLY" -eq 1 ]; then
   for spec in \
     "Codex (@openai/codex)|codex|" \
     "Antigravity CLI (agy)|agy|$HOME/.local/bin/agy" \
+    "Pi (@earendil-works/pi-coding-agent)|pi|" \
     "DeepSeek Harness (@deepseek-ai/dsh)|dsh|" \
     "DeepSeek ACP (deepseek-acp)|deepseek-acp|"; do
     IFS='|' read -r label cmd fallback <<< "$spec"
@@ -225,7 +227,7 @@ if [ "$CHECK_ONLY" -eq 1 ]; then
   if has_pi; then
     check_managed_rules "$PI_RULE_FILE" "$BLOCK_TMP" || CHECK_FAIL=$((CHECK_FAIL + 1))
   else
-    echo "NOTE    skipping optional ~/.pi/agent/AGENTS.md (Pi not installed)"
+    echo "NOTE    skipping Pi rules (Pi not installed)"
   fi
   rm -f "$BLOCK_TMP"
 
@@ -300,6 +302,8 @@ if [ "$SKIP_INSTALL" -eq 0 ]; then
     "npm install -g @openai/codex"
   ensure_tool "Antigravity CLI (agy)" "agy" "$HOME/.local/bin/agy" \
     "curl -fsSL https://antigravity.google/cli/install.sh | bash"
+  ensure_tool "Pi (@earendil-works/pi-coding-agent)" "pi" "" \
+    "npm install -g @earendil-works/pi-coding-agent"
   ensure_tool "DeepSeek Harness (@deepseek-ai/dsh)" "dsh" "" \
     "npm install -g @deepseek-ai/dsh@latest"
   ensure_tool "DeepSeek ACP (deepseek-acp)" "deepseek-acp" "" \
@@ -356,7 +360,7 @@ fi
 if has_pi; then
   set_managed_rules "$PI_RULE_FILE" "$BLOCK_TMP"
 else
-  echo "NOTE    skipping optional ~/.pi/agent/AGENTS.md (Pi not installed)"
+  echo "NOTE    skipping Pi rules (Pi not installed)"
 fi
 rm -f "$BLOCK_TMP"
 trap - EXIT
@@ -398,7 +402,7 @@ fi
 
 if [ "$CONFIGURE_T3" -eq 1 ] && [ -f "$TARGET_ROOT/setup-helper.mjs" ] && command -v node >/dev/null 2>&1; then
   echo ""
-  echo "=== Step 4: Configuring T3 Code settings.json ==="
+  echo "=== Step 4: Configuring T3 Code and Pi Kimi ==="
   node "$TARGET_ROOT/setup-helper.mjs" --configure-t3 || INSTALL_FAILURES+=("configure-t3")
 fi
 
@@ -406,7 +410,8 @@ NODE_PATH="$(command -v node || echo node)"
 echo ""
 echo "=== Done! Next steps in T3 Code ==="
 echo "1. Configure DeepSeek API Key (first-time setup): run 'deepseek-acp --setup' in terminal (or set DEEPSEEK_API_KEY in T3 Code -> DeepSeek Harness -> Environment)."
-echo "2. Sign in / enable providers in T3 Code: Codex, Antigravity, DeepSeek Harness (plus Pi for Gemini fallbacks; Claude is optional)."
+echo "2. Enable Pi (--no-extensions), DeepSeek Harness, Codex and Antigravity in T3 Code. Keep the existing provider for kimi-k3.2-flash."
+echo "   For a new kimi-api provider, set KIMI_BASE_URL before running with --configure-t3 and supply KIMI_API_KEY in Pi's T3 Code Environment or the environment that launches T3 Code."
 echo "3. In T3 Code -> DeepSeek Harness provider settings (auto-configured if you passed --configure-t3):"
 echo "   commandPath : $NODE_PATH"
 echo "   commandArgs : [$TARGET_ROOT/deepseek-acp-mcp-proxy.mjs]"

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { execFile, spawn } from 'node:child_process'
 import { once } from 'node:events'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
@@ -27,6 +27,7 @@ function fixture(t) {
   const settings = join(home, '.t3', 'userdata', 'settings.json')
   const servers = join(home, 'servers.json')
   const local = join(home, 'local.json')
+  const piModels = join(home, '.pi', 'agent', 'models.json')
   put(local, [])
   const env = {
     HOME: home, USERPROFILE: home, SystemRoot: process.env.SystemRoot,
@@ -45,7 +46,7 @@ function fixture(t) {
     assert.equal(result.code ?? (result.killed ? -1 : 0), status, output)
     return output
   }
-  return { home, settings, servers, local, env, run }
+  return { home, settings, servers, local, piModels, env, run }
 }
 
 test('version check requires a real ACP bin and package metadata', async t => {
@@ -110,6 +111,8 @@ test('T3 configure/check use instance DSH_HOME, validate paths and keep argument
       'llm-pi-ai:\n  providers:\n    ' + (profile === instance ? 'correct' : 'wrong') + ':\n')
   }
   const harness = { environment: [{ name: 'DSH_HOME', value: instance }, { name: 'DEEPSEEK_API_KEY', value: '  ' }] }
+  env.KIMI_BASE_URL = 'https://kimi.invalid/v1'
+  env.KIMI_API_KEY = secret
   put(settings, { providerInstances: {
     acpRegistry_deepseek_harness: harness, pi: { config: { launchArgs: '--api-key ' + secret } },
   } })
@@ -135,6 +138,197 @@ test('T3 configure/check use instance DSH_HOME, validate paths and keep argument
   await run('--check-t3', 2)
   put(settings, secret + '...')
   await run('--configure-t3', 1)
+})
+
+test('configure creates Kimi from explicit input, preserves launch arguments and stays idempotent', async t => {
+  const { env, settings, piModels, run } = fixture(t)
+  const url = 'https://kimi.invalid/v1'
+  const userArgs = '  --api-key "' + secret + ' --no-skills" --no-mcp -- "hello world"'
+  const updatedArgs = '--api-key "' + secret + ' --no-skills" --no-extensions -- "hello world"'
+  put(settings, { providerInstances: { pi: { config: { launchArgs: userArgs } } } })
+  const initialSettings = readFileSync(settings, 'utf8')
+  const beforeCheck = await run('--check-t3', 2)
+  assert.match(beforeCheck, /WARN +Check the Pi launch args/)
+  assert.match(beforeCheck, /KIMI_BASE_URL/)
+  assert.equal(readFileSync(settings, 'utf8'), initialSettings)
+  assert.equal(existsSync(dirname(piModels)), false)
+  await run('--configure-t3')
+  assert.equal(existsSync(piModels), false)
+  assert.equal(JSON.parse(readFileSync(settings, 'utf8')).providerInstances.pi.config.launchArgs, updatedArgs)
+
+  for (const invalid of ['not-a-url', 'https://user:' + secret + '@kimi.invalid/v1', url + '?key=' + secret]) {
+    env.KIMI_BASE_URL = invalid
+    assert.match(await run('--configure-t3'), /KIMI_BASE_URL/)
+    assert.equal(existsSync(piModels), false)
+  }
+  env.KIMI_BASE_URL = url
+  env.T3_TEAM_KIMI_PROVIDER = 'kimi-api'
+  assert.match(await run('--configure-t3'), /T3_TEAM_KIMI_PROVIDER must name an existing provider/)
+  assert.match(await run('--check-t3', 2), /T3_TEAM_KIMI_PROVIDER must name an existing provider/)
+  assert.equal(existsSync(dirname(piModels)), false)
+  delete env.T3_TEAM_KIMI_PROVIDER
+  assert.match(await run('--configure-t3'), /KIMI_API_KEY is missing/)
+  const written = readFileSync(piModels, 'utf8')
+  const { providers: { 'kimi-api': provider } } = JSON.parse(written)
+  assert.equal(provider.baseUrl, url)
+  assert.equal(provider.api, 'openai-completions')
+  assert.equal(provider.apiKey, '$KIMI_API_KEY')
+  assert.deepEqual(provider.models, [{
+    id: 'kimi-k3.2-flash', name: 'kimi-k3.2-flash', api: 'openai-completions',
+    compat: { supportsDeveloperRole: false, supportsReasoningEffort: true },
+    input: ['text', 'image'], contextWindow: 1048576, maxTokens: 131072, reasoning: true,
+    thinkingLevelMap: { off: null, minimal: null, low: 'low', medium: null, high: 'high', xhigh: null, max: 'max' },
+  }])
+  assert.match(await run('--check-t3', 2), /KIMI_API_KEY is missing/)
+
+  env.KIMI_API_KEY = env.DEEPSEEK_API_KEY = secret
+  const configured = await run('--configure-t3')
+  assert.doesNotMatch(configured, /BACKUP|UPDATED/)
+  const doctor = await run('--check-t3')
+  assert.match(doctor, /OK +Pi Kimi model kimi-api\/kimi-k3.2-flash/)
+  assert.doesNotMatch(configured + doctor, /kimi\.invalid/)
+  assert.equal(readFileSync(piModels, 'utf8'), written)
+  assert.deepEqual(readdirSync(dirname(piModels)), ['models.json'])
+  assert.equal(readdirSync(dirname(settings)).filter(name => name.startsWith('settings.json.bak.')).length, 1)
+
+  provider.models[0].thinkingLevelMap.low = null
+  put(piModels, { providers: { 'kimi-api': provider } })
+  const unsupported = readFileSync(piModels, 'utf8')
+  assert.match(await run('--check-t3', 2), /must support thinking: low/)
+  assert.match(await run('--configure-t3'), /must support thinking: low/)
+  assert.equal(readFileSync(piModels, 'utf8'), unsupported)
+})
+
+test('configure merges Kimi without changing existing models or malformed files', async t => {
+  const { home, env, settings, piModels, run } = fixture(t)
+  env.PI_CODING_AGENT_DIR = join(home, 'unused')
+  env.KIMI_BASE_URL = 'https://ignored.invalid/v1'
+  const agentDir = join(home, 'instance pi')
+  const models = join(agentDir, 'models.json')
+  put(settings, { providerInstances: { pi: {
+    environment: [{ name: 'PI_CODING_AGENT_DIR', value: agentDir }, { name: 'USER_KIMI_KEY', value: secret }],
+    config: { launchArgs: '--no-extensions', customField: true },
+  } } })
+  const original = { custom: 42, providers: {
+    other: { models: [{ id: 'kimi-k3.2-flash-preview', name: 'kimi-k3.2-flash' }] },
+    'kimi-api': { baseUrl: 'https://existing.invalid/v1', api: 'openai-completions',
+      apiKey: '$USER_KIMI_KEY', models: [{ id: 'existing', custom: secret }] },
+  } }
+  put(models, original)
+  const before = readFileSync(models, 'utf8')
+  await run('--configure-t3')
+  const merged = JSON.parse(readFileSync(models, 'utf8'))
+  const kimi = merged.providers['kimi-api']
+  const backedUp = readdirSync(agentDir).filter(name => name.startsWith('models.json.bak.'))
+  assert.equal(backedUp.length, 1)
+  assert.equal(readFileSync(join(agentDir, backedUp[0]), 'utf8'), before)
+  assert.equal(kimi.models.pop().id, 'kimi-k3.2-flash')
+  assert.deepEqual(merged, original)
+  assert.equal(existsSync(piModels), false)
+  assert.equal(existsSync(env.PI_CODING_AGENT_DIR), false)
+  assert.equal(JSON.parse(readFileSync(settings, 'utf8')).providerInstances.pi.config.customField, true)
+
+  kimi.models.push({ id: 'kimi-k3.2-flash', name: 'Keep my model' })
+  for (const content of [merged, secret + '...', { providers: [] }, { providers: { 'kimi-api': { models: {} } } }]) {
+    put(models, content)
+    const prior = readFileSync(models, 'utf8')
+    const output = await run('--configure-t3')
+    if (content !== merged) assert.match(output, /could not read models\.json/)
+    assert.equal(readFileSync(models, 'utf8'), prior)
+    assert.equal(readdirSync(agentDir).filter(name => name.startsWith('models.json.bak.')).length, 1)
+  }
+  const invalidMode = await run('--check-t3', 2)
+  assert.match(invalidMode, /could not read models\.json/)
+})
+
+test('Kimi reuses an exact match under a custom Pi provider and validates its settings', async t => {
+  const { env, settings, piModels, run } = fixture(t)
+  env.DEEPSEEK_API_KEY = secret
+  put(settings, { providerInstances: { pi: { config: { launchArgs: '--no-extensions' } } } })
+  const model = {
+    id: 'kimi-k3.2-flash', api: 'openai-completions', baseUrl: 'https://custom.invalid/v1',
+    apiKey: '${CUSTOM_KIMI_KEY}', reasoning: true,
+  }
+  const config = overrides => JSON.stringify({ providers: {
+    'kimi-api': { models: [{ id: 'KIMI-K3.2-FLASH', name: model.id }] },
+    custom: { apiKey: secret, models: [{ ...model, ...overrides }] },
+  } }, null, 2)
+  const original = config()
+  put(piModels, original)
+  const missingKey = /custom\/kimi-k3\.2-flash API key environment variable CUSTOM_KIMI_KEY is missing/
+  assert.match(await run('--configure-t3'), missingKey)
+  assert.match(await run('--check-t3', 2), missingKey)
+  env.CUSTOM_KIMI_KEY = secret
+  for (const mode of ['--configure-t3', '--check-t3']) {
+    const output = await run(mode)
+    assert.match(output, /OK +Pi Kimi model custom\/kimi-k3\.2-flash/)
+    assert.doesNotMatch(output, /custom\.invalid/)
+  }
+  assert.equal(readFileSync(piModels, 'utf8'), original)
+
+  for (const [overrides, warning] of [
+    [{ api: '' }, /custom\/kimi-k3\.2-flash needs an API and base URL/],
+    [{ thinkingLevelMap: { low: null } }, /custom\/kimi-k3\.2-flash must support thinking: low/],
+  ]) {
+    const invalid = config(overrides)
+    put(piModels, invalid)
+    assert.match(await run('--configure-t3'), warning)
+    assert.match(await run('--check-t3', 2), warning)
+    assert.equal(readFileSync(piModels, 'utf8'), invalid)
+  }
+  assert.deepEqual(readdirSync(dirname(piModels)), ['models.json'])
+})
+
+test('Kimi prefers an exact kimi-api match and allows an explicit custom provider', async t => {
+  const { env, settings, piModels, run } = fixture(t)
+  env.DEEPSEEK_API_KEY = secret
+  put(settings, { providerInstances: { pi: { config: { launchArgs: '--no-extensions' } } } })
+  const provider = {
+    api: 'openai-completions', baseUrl: 'https://kimi.invalid/v1', apiKey: secret,
+    models: [{ id: 'kimi-k3.2-flash', reasoning: true }],
+  }
+  const original = JSON.stringify({ providers: { custom: provider, 'kimi-api': provider } }, null, 2)
+  put(piModels, original)
+  for (const mode of ['--configure-t3', '--check-t3']) {
+    assert.match(await run(mode), /OK +Pi Kimi model kimi-api\/kimi-k3\.2-flash/)
+  }
+  env.T3_TEAM_KIMI_PROVIDER = 'custom'
+  for (const mode of ['--configure-t3', '--check-t3']) {
+    assert.match(await run(mode), /OK +Pi Kimi model custom\/kimi-k3\.2-flash/)
+  }
+  assert.equal(readFileSync(piModels, 'utf8'), original)
+  assert.deepEqual(readdirSync(dirname(piModels)), ['models.json'])
+})
+
+test('Kimi ambiguity or an invalid provider override leaves Pi models untouched', async t => {
+  const { env, settings, piModels, run } = fixture(t)
+  env.DEEPSEEK_API_KEY = secret
+  env.KIMI_BASE_URL = 'https://unused.invalid/v1'
+  put(settings, { providerInstances: { pi: { config: { launchArgs: '--no-extensions' } } } })
+  const provider = {
+    api: 'openai-completions', baseUrl: 'https://custom.invalid/v1', apiKey: secret,
+    models: [{ id: 'kimi-k3.2-flash', reasoning: true }],
+  }
+  const original = JSON.stringify({ providers: {
+    first: provider, ['__proto__']: provider,
+    'kimi-api': { models: [{ id: 'kimi-k3.2-flash-preview' }] },
+  } }, null, 2)
+  put(piModels, original)
+
+  const ambiguous = /matches multiple providers.*Set T3_TEAM_KIMI_PROVIDER/
+  assert.match(await run('--configure-t3'), ambiguous)
+  assert.match(await run('--check-t3', 2), ambiguous)
+  for (const invalid of ['kimi-api', 'constructor', secret]) {
+    env.T3_TEAM_KIMI_PROVIDER = invalid
+    const warning = /T3_TEAM_KIMI_PROVIDER must name an existing provider/
+    assert.match(await run('--configure-t3'), warning)
+    assert.match(await run('--check-t3', 2), warning)
+  }
+  env.T3_TEAM_KIMI_PROVIDER = '__proto__'
+  assert.match(await run('--configure-t3'), /OK +Pi Kimi model __proto__\/kimi-k3\.2-flash/)
+  assert.match(await run('--check-t3'), /OK +Pi Kimi model __proto__\/kimi-k3\.2-flash/)
+  assert.equal(readFileSync(piModels, 'utf8'), original)
+  assert.deepEqual(readdirSync(dirname(piModels)), ['models.json'])
 })
 
 for (const [signal, code] of [['SIGTERM', 143], ['SIGINT', 130]]) {
