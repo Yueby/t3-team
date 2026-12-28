@@ -1,4 +1,5 @@
 *.bak.*
 deepseek-mcp-servers.local.json
+/.runtime/
 .DS_Store
 Thumbs.db

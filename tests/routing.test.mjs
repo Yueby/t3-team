@@ -4,6 +4,7 @@ import test from 'node:test'
 
 // Check the routing contract in the actual prompt. No model calls or account failures.
 const skill = readFileSync(new URL('../SKILL.md', import.meta.url), 'utf8')
+const explorer = readFileSync(new URL('../roles/explorer.md', import.meta.url), 'utf8')
 function rows(heading) {
   const start = skill.indexOf(heading)
   assert.notEqual(start, -1, heading)
@@ -22,9 +23,9 @@ test('Standard targets match the matrix and Fixer escalates on the same driver',
     assert.equal(JSON.parse(options)[key], standard)
     assert.ok(label.includes(model))
     if (role === '@explorer') {
-      assert.equal(provider, 'pi')
-      assert.equal(model, '<provider>/kimi-k3.2-flash')
-      assert.deepEqual(JSON.parse(options), { thinking: 'low' })
+      assert.equal(provider, 'acpRegistry_deepseek_harness')
+      assert.equal(model, '<provider>::kimi-k3.2-flash')
+      assert.deepEqual(JSON.parse(options), { reasoning: 'low', sandbox: 'read-only' })
       assert.deepEqual([simple, standard, complex, exceptional], ['low', 'low', 'high', 'max'])
     }
     if (role === '@fixer') {
@@ -37,42 +38,61 @@ test('Standard targets match the matrix and Fixer escalates on the same driver',
   }
 })
 
-test('Explorer resolves exact Pi model IDs, separates provider names from instances and asks on ties', () => {
-  const rule = skill.slice(skill.indexOf('**Resolve Explorer on Pi**'), skill.indexOf('### Difficulty'))
-  assert.match(rule, /after the first `\/` is exactly `kimi-k3\.2-flash`/)
-  assert.match(rule, /prefer `kimi-api\/kimi-k3\.2-flash`.*sole matching ID/)
-  assert.match(rule, /multiple nonpreferred IDs remain, ask the user/)
-  assert.match(rule, /truncated list cannot prove uniqueness or absence/)
-  assert.match(rule, /full ID verbatim as `target.model`.*Pi instance as `providerInstanceId`/)
-  assert.match(skill, /Prefer `<custom>::deepseek-flash`.*multiple routes tie/)
+test('Explorer resolves exact DSH model IDs and avoids unrelated Flash models and ACP agents', () => {
+  assert.match(skill, /after `::` exactly to `kimi-k3\.2-flash`/)
+  assert.match(skill, /prefer `kimi-api::kimi-k3\.2-flash`.*sole exact match.*Ask on ties/)
+  assert.match(skill, /truncated list cannot prove uniqueness or absence/)
+  assert.match(skill, /full ID verbatim as `target.model`.*DSH instance as `providerInstanceId`/)
+  assert.match(skill, /prefer `<custom>::deepseek-flash`.*deepseek-v4\.1-flash-1214.*Ask on ties/)
+  assert.match(skill, /Never infer a DeepSeek route from a generic/)
+  assert.match(skill, /Never rotate into unrelated ACP agents/)
+  assert.doesNotMatch(skill, /\bpi\b|gemini-api\/|"thinking"/i)
 })
 
-test('Explorer falls back to read-only DSH and only the other three roles use Gemini', () => {
+test('DSH fallbacks enforce the correct sandbox and effort per role', () => {
   const fallback = rows('Cross-Driver Fallback (user-authorized')
   assert.deepEqual(fallback.map(([role, provider, model, options]) =>
     [role, provider, model, JSON.parse(options)]), [
     ['@explorer', 'acpRegistry_deepseek_harness', 'deepseek-flash', { reasoning: 'low', sandbox: 'read-only' }],
-    ['@fixer', 'pi', 'gemini-api/gemini-helium', { thinking: 'high' }],
-    ['@designer', 'pi', 'gemini-api/gemini-4-neon', { thinking: 'high' }],
-    ['@oracle', 'pi', 'gemini-api/gemini-4-carbon', { thinking: 'high' }],
+    ['@fixer', 'acpRegistry_deepseek_harness', 'google::gemini-helium', { reasoning: 'high', sandbox: 'workspace-write' }],
+    ['@designer', 'acpRegistry_deepseek_harness', 'google::gemini-4-neon', { reasoning: 'high', sandbox: 'workspace-write' }],
+    ['@oracle', 'acpRegistry_deepseek_harness', 'google::gemini-4-carbon', { reasoning: 'high', sandbox: 'read-only' }],
   ])
 })
 
-test('Explorer separates missing search tools from account failure and keeps Pi read-only instructions', () => {
-  const prompt = readFileSync(new URL('../roles/explorer.md', import.meta.url), 'utf8')
-  assert.match(skill, /runtimeMode: "inherit"/)
-  assert.doesNotMatch(skill, /runtimeMode: "approval-required"/)
-  assert.match(skill, /Use DSH for enforced read-only access/)
-  assert.match(skill, /Pi is excluded by the user, absent, disabled/)
-  assert.match(skill, /hand off only the outstanding lookup to DSH once/)
-  assert.match(skill, /<provider>::kimi-k3\.2-flash/)
-  for (const name of ['fffind', 'ffgrep', 'context7_resolve_library_id', 'context7_get_library_docs', 'web_search', 'fetch_content']) {
-    assert.ok(prompt.includes('`' + name + '`'), name)
-  }
+test('Explorer distinguishes search service failures from model failures and stays read-only', () => {
+  assert.match(skill, /Always pass `sandbox: "read-only"`/)
   assert.match(skill, /Missing tools do not exhaust an account/)
-  assert.match(skill, /Never select .*deepseek-official.* if a custom route exists/)
-  assert.match(prompt, /READ-ONLY/)
-  assert.match(prompt, /missing tool and outstanding lookup/)
+  assert.match(skill, /never bypass an access denial or switch models solely for a search service error/i)
+  assert.match(skill, /without duplicating its searches or redispatching for a search failure/)
+  for (const name of ['context7', 'deepwiki', 'gh_grep', 'web_search', 'web_fetch']) {
+    assert.ok(explorer.includes('`' + name + '`'), name)
+  }
+  assert.match(explorer, /READ-ONLY/)
+  assert.match(explorer, /missing tool and outstanding lookup/)
+})
+
+test('Public search dispatch only passes engine names from the target machine', () => {
+  const marker = '`~/.agents/t3-team/.runtime/search-engines.json`'
+  assert.ok(skill.includes(`on the same machine, check ${marker} once per task`))
+  assert.ok(explorer.includes(`On a remote machine, check its own ${marker} once`))
+  for (const prompt of [skill, explorer]) {
+    assert.match(prompt, /JSON array of `exa` and\/or `tavily` names/)
+    assert.match(prompt, /missing, unreadable, malformed or empty/)
+    assert.match(prompt, /never inspect credentials or raw configuration/i)
+  }
+  assert.match(skill, /Pass only those engine names as public search context, including an empty list/)
+  assert.match(skill, /For remote Explorer, omit local engine flags/)
+})
+
+test('Explorer uses configured search engines in order and falls back to explicit auto', () => {
+  assert.match(explorer, /Honor the user's explicit engine choice and disabled services/)
+  assert.match(explorer, /configured `exa`, then configured `tavily`, then explicit `engine: "auto"` \(Bing then DuckDuckGo\)/)
+  assert.match(explorer, /Skip unlisted keyed engines. With no confirmed keyed engines, use only `auto`/)
+  assert.match(explorer, /Run the engines sequentially for the same lookup/)
+  assert.match(explorer, /On rate limits, quota, auth errors, unusable or empty results, or transient search errors, advance once to the next allowed engine/)
+  assert.match(explorer, /Skip blocked backends for the rest of the task and never bypass an access denial/)
+  assert.match(explorer, /If the allowed engines are exhausted, report the remaining gaps/)
 })
 
 test('startup wait eligibility is decided per dispatch, including parallel work and retries', () => {

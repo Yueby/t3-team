@@ -15,6 +15,9 @@ const bash = !windows ? 'bash' : [
 const begin = '<!-- t3-team:begin -->'
 const end = '<!-- t3-team:end -->'
 const heading = '## Multi-agent orchestration (T3 Code only)'
+const searchPackage = JSON.stringify({
+  name: 'dsh-free-search', version: '1.7.0', bin: { 'dsh-free-search-mcp': 'bin/mcp.js' },
+})
 
 function put(file, contents) {
   mkdirSync(dirname(file), { recursive: true })
@@ -37,19 +40,28 @@ function fixture(t, shell) {
   const piDir = join(home, 'custom pi')
   const bin = join(dir, 'bin')
   const npmLog = join(dir, 'npm.log')
-  const script = shell === 'bash' ? 'install.sh' : 'install.ps1'
-  // Minimal source fixture excludes setup-helper, so no real settings or HTTP are used.
+  // The fixture only uses the real package metadata check from the setup helper.
   put(join(src, 'T3_RULES.md'), heading + '\nmanaged\n')
   put(join(src, 'SKILL.md'), 'skill')
-  put(join(src, 'roles', 'fixer.md'), 'v1')
-  copyFileSync(resolve(import.meta.dirname, '..', script), join(src, script))
+  put(join(src, 'README.md'), 'readme')
+  put(join(src, 'SETUP_WITH_AI.md'), 'setup')
+  put(join(src, 'setup-helper.mjs'), `
+    import { hasFreeSearch } from './deepseek-acp-mcp-proxy.mjs'
+    if (process.argv.includes('--check-free-search') && !hasFreeSearch()) process.exitCode = 1
+  `)
+  copyFileSync(resolve(import.meta.dirname, '..', 'deepseek-acp-mcp-proxy.mjs'), join(src, 'deepseek-acp-mcp-proxy.mjs'))
+  put(join(src, 'deepseek-mcp-servers.json'), '[]')
+  for (const name of ['designer', 'explorer', 'fixer', 'oracle']) put(join(src, 'roles', name + '.md'), 'v1')
+  for (const script of ['install.sh', 'install.ps1']) {
+    copyFileSync(resolve(import.meta.dirname, '..', script), join(src, script))
+  }
   mkdirSync(dirname(hook), { recursive: true })
 
-  function run({ from = src, mcp = false, fail = false, install = false, noPi = false } = {}) {
+  function run({ from = src, mcp = false, fail, install = false, noPi = false, configure = false } = {}) {
     const env = {
       ...process.env, HOME: home, USERPROFILE: home, LOCALAPPDATA: join(home, 'local'),
       PI_CODING_AGENT_DIR: piDir, TEST_HOME: home, TEST_SRC: from, TEST_BIN: bin,
-      TEST_NODE: process.execPath, TEST_NPM_LOG: npmLog, TEST_INSTALL: install ? '1' : '0',
+      TEST_NODE: process.execPath, TEST_NPM_LOG: npmLog,
     }
     delete env.BASH_ENV
     let result
@@ -62,30 +74,28 @@ function fixture(t, shell) {
           TEST_BIN=$(cygpath -u "$TEST_BIN")
           TEST_NODE=$(cygpath -u "$TEST_NODE")
           TEST_NPM_LOG=$(cygpath -u "$TEST_NPM_LOG")
-          PI_CODING_AGENT_DIR=$(cygpath -u "$PI_CODING_AGENT_DIR")
         fi
         export HOME="$TEST_HOME"
         [ "$HOME" -ef "$PWD/home" ] || exit 99
-        if [ "$TEST_INSTALL" = 1 ]; then
+        if [ -d "$TEST_BIN" ]; then
           export PATH="$TEST_BIN:/usr/bin:/bin"
-          exec bash "$TEST_SRC/install.sh" ${noPi ? '--no-pi' : ''}
         fi
-        exec bash "$TEST_SRC/install.sh" --skip-install ${noPi ? '--no-pi' : ''}
+        exec bash "$TEST_SRC/install.sh" ${install ? '' : '--skip-install'} ${noPi ? '--no-pi' : ''} ${configure ? '--configure-t3' : ''}
       `], { cwd: dir, env, encoding: 'utf8' })
     } else {
       result = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', `
         $ErrorActionPreference = 'Stop'
         Set-Variable -Name HOME -Scope Global -Force -Value $env:TEST_HOME
         if ($HOME -ne (Join-Path $PWD 'home')) { exit 99 }
-        if ($env:TEST_INSTALL -eq '1') { $env:Path = "$env:TEST_BIN;$env:SystemRoot\\System32" }
-        & (Join-Path $env:TEST_SRC 'install.ps1') ${install ? '' : '-SkipInstall'} ${mcp ? '-LinkAntigravityMcp' : ''} ${noPi ? '-NoPi' : ''}
+        if (Test-Path -LiteralPath $env:TEST_BIN) { $env:Path = "$env:TEST_BIN;$env:SystemRoot\\System32" }
+        & (Join-Path $env:TEST_SRC 'install.ps1') ${install ? '' : '-SkipInstall'} ${mcp ? '-LinkAntigravityMcp' : ''} ${noPi ? '-NoPi' : ''} ${configure ? '-ConfigureT3' : ''}
       `], { cwd: dir, env, encoding: 'utf8' })
     }
     if (result.error) throw result.error
     const output = result.stdout + result.stderr
     if (fail) {
       assert.notEqual(result.status, 0, output)
-      assert.match(output, /invalid t3-team markers/i)
+      assert.match(output, fail)
     } else {
       assert.equal(result.status, 0, output)
     }
@@ -129,14 +139,40 @@ for (const shell of ['bash', 'powershell']) {
     for (const markers of [[begin], [end], [end, begin], [begin, end, begin, end]]) {
       const rules = ['before', ...markers, 'after'].join('\r\n')
       put(f.rules, rules)
-      f.run({ fail: true })
+      f.run({ fail: /invalid t3-team markers/i })
       assert.equal(read(f.rules), rules)
     }
   })
 
-  test(shell + ' installs Pi once with npm and syncs rules to PI_CODING_AGENT_DIR', { skip }, t => {
+  test(shell + ' syncs the base MCP config and rejects an incomplete source', { skip }, t => {
     const f = fixture(t, shell)
-    const agents = ['codex', 'agy', 'dsh', 'deepseek-acp']
+    const config = 'deepseek-mcp-servers.json'
+    f.run()
+    assert.equal(read(join(f.target, config)), read(join(f.src, config)))
+    put(join(f.src, config), '[{"name":"example","disabled":true}]')
+    f.run()
+    const updated = read(join(f.src, config))
+    assert.equal(read(join(f.target, config)), updated)
+    unlinkSync(join(f.src, config))
+    f.run({ fail: /Missing .*deepseek-mcp-servers\.json/ })
+    assert.equal(read(join(f.target, config)), updated)
+  })
+
+  test(shell + ' rejects a missing source helper before sync or stale helper execution', { skip }, t => {
+    const f = fixture(t, shell)
+    const marker = join(f.home, 'stale-helper-ran')
+    const stale = 'import { writeFileSync } from "node:fs"; writeFileSync(' + JSON.stringify(marker) + ', "executed")'
+    put(join(f.target, 'setup-helper.mjs'), stale)
+    unlinkSync(join(f.src, 'setup-helper.mjs'))
+    f.run({ configure: true, fail: /Missing .*setup-helper\.mjs/ })
+    assert.equal(existsSync(marker), false)
+    assert.equal(existsSync(f.rules), false)
+    assert.equal(read(join(f.target, 'setup-helper.mjs')), stale)
+  })
+
+  test(shell + ' installs DSH and pinned upstream search while preserving an existing Pi installation', { skip }, t => {
+    const f = fixture(t, shell)
+    const agents = ['codex', 'agy', 'deepseek-acp']
     if (shell === 'bash') {
       const stub = (name, body) => {
         const file = join(f.bin, name)
@@ -146,35 +182,61 @@ for (const shell of ['bash', 'powershell']) {
       for (const agent of agents) stub(agent, 'exit 0')
       stub('node', 'exec "$TEST_NODE" "$@"')
       stub('npm', [
-        '[ "$*" = "install -g @earendil-works/pi-coding-agent" ] || exit 98',
         'echo "$*" >> "$TEST_NPM_LOG"',
-        'cp -p "$TEST_BIN/codex" "$TEST_BIN/pi"',
+        'if [ "$*" = "install -g @deepseek-ai/dsh@latest" ]; then',
+        '  cp -p "$TEST_BIN/codex" "$TEST_BIN/dsh"',
+        '  exit',
+        'fi',
+        '[ "$1" = install ] && [ "$2" = --prefix ] || exit 98',
+        'package="$3/node_modules/dsh-free-search"',
+        'mkdir -p "$package/bin" "$package/lib"',
+        'touch "$package/lib/mcp_engines.js" "$package/lib/mcp_server.js"',
+        `printf '%s\\n' '${searchPackage}' > "$package/package.json"`,
+        'printf "// fixture" > "$package/bin/mcp.js"',
       ].join('\n'))
     } else {
       for (const agent of agents) put(join(f.bin, agent + '.cmd'), '@exit /b 0\r\n')
       put(join(f.bin, 'node.cmd'), '@"%TEST_NODE%" %*\r\n')
       put(join(f.bin, 'npm.cmd'), [
         '@echo off',
-        'if not "%*"=="install -g @earendil-works/pi-coding-agent" exit /b 98',
         '>>"%TEST_NPM_LOG%" echo %*',
-        'copy /y "%TEST_BIN%\\codex.cmd" "%TEST_BIN%\\pi.cmd" >nul',
+        'if "%~2"=="--prefix" goto search',
+        'if not "%*"=="install -g @deepseek-ai/dsh@latest" exit /b 98',
+        'copy /y "%TEST_BIN%\\codex.cmd" "%TEST_BIN%\\dsh.cmd" >nul',
+        'exit /b',
+        ':search',
+        'if not "%~1"=="install" exit /b 98',
+        'if not "%~2"=="--prefix" exit /b 98',
+        'set "STUB_PACKAGE=%~3\\node_modules\\dsh-free-search"',
+        'mkdir "%STUB_PACKAGE%\\bin"',
+        'mkdir "%STUB_PACKAGE%\\lib"',
+        '>"%STUB_PACKAGE%\\lib\\mcp_engines.js" echo // fixture',
+        '>"%STUB_PACKAGE%\\lib\\mcp_server.js" echo // fixture',
+        `>"%STUB_PACKAGE%\\package.json" echo ${searchPackage}`,
+        '>"%STUB_PACKAGE%\\bin\\mcp.js" echo // fixture',
       ].join('\r\n') + '\r\n')
     }
     const piRules = join(f.piDir, 'AGENTS.md')
+    const piModels = join(f.piDir, 'models.json')
     put(piRules, 'preserve me\n')
-    f.run({ install: true, noPi: true })
+    put(piModels, '{"custom":42}\n')
+    assert.match(f.run(), /dsh-free-search.*without (?:--skip-install|-SkipInstall)/)
     assert.equal(existsSync(f.npmLog), false)
+    assert.equal(existsSync(join(f.target, '.runtime')), false)
+    assert.match(f.run({ install: true }), /INST +DeepSeek Harness/)
+    assert.equal(read(join(f.target, '.runtime', 'node_modules', 'dsh-free-search', 'package.json')).trim(), searchPackage)
+    const installed = read(f.npmLog).trim().split(/\r?\n/)
+    assert.equal(installed.length, 2)
+    assert.equal(installed[0], 'install -g @deepseek-ai/dsh@latest')
+    assert.match(installed[1], /^install --prefix .*[\\/]\.runtime"? --ignore-scripts --no-save --no-package-lock --legacy-peer-deps --no-audit --no-fund dsh-free-search@1\.7\.0$/)
+    const hook = read(f.hook)
+    const legacyFlag = shell === 'bash' ? '--no-pi' : '-NoPi'
+    put(f.hook, hook.trimEnd() + ' ' + legacyFlag + '\n')
+    assert.match(f.run({ install: true, noPi: true }), /OK +DeepSeek Harness/)
+    assert.deepEqual(read(f.npmLog).trim().split(/\r?\n/), installed)
+    assert.equal(read(f.hook), hook)
     assert.equal(read(piRules), 'preserve me\n')
-    assert.match(read(f.hook), /(?:--no-pi|-NoPi)\n$/)
-    assert.match(f.run({ install: true }), /INST +Pi \(@earendil-works\/pi-coding-agent\)/)
-    assert.doesNotMatch(read(f.hook), /--no-pi|-NoPi/)
-    assert.match(f.run({ install: true }), /OK +Pi \(@earendil-works\/pi-coding-agent\)/)
-    assert.equal(read(f.npmLog).trim(), 'install -g @earendil-works/pi-coding-agent')
-    assert.match(read(join(f.piDir, 'AGENTS.md')), /managed/)
-    put(piRules, 'existing separate Pi install\n')
-    f.run({ noPi: true })
-    assert.equal(read(piRules), 'existing separate Pi install\n')
-    assert.match(read(f.hook), /(?:--no-pi|-NoPi)\n$/)
+    assert.equal(read(piModels), '{"custom":42}\n')
     assert.equal(existsSync(join(f.home, '.pi')), false)
   })
 }

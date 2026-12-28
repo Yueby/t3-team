@@ -1,5 +1,5 @@
 import { execFileSync, spawn } from 'node:child_process'
-import { existsSync, readFileSync, realpathSync } from 'node:fs'
+import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { constants } from 'node:os'
 import { fileURLToPath } from 'node:url'
@@ -57,35 +57,89 @@ export function resolveDeepseekAcpBin() {
   )
 }
 
-const MCP_CONFIG_PATH =
-  process.env.DEEPSEEK_MCP_SERVERS_FILE || join(__dirname, 'deepseek-mcp-servers.json')
-const LOCAL_MCP_CONFIG_PATH =
-  process.env.DEEPSEEK_MCP_SERVERS_LOCAL_FILE || join(__dirname, 'deepseek-mcp-servers.local.json')
+export const FREE_SEARCH_VERSION = '1.7.0'
+const FREE_SEARCH_DIR = join(__dirname, '.runtime', 'node_modules', 'dsh-free-search')
+const FREE_SEARCH_BIN = join(FREE_SEARCH_DIR, 'bin', 'mcp.js')
+export const FREE_SEARCH_REPAIR = 'Rerun install.sh without --skip-install or install.ps1 without -SkipInstall.'
+
+export function hasFreeSearch() {
+  try {
+    const pkg = JSON.parse(readFileSync(join(FREE_SEARCH_DIR, 'package.json'), 'utf8'))
+    return pkg.name === 'dsh-free-search' && pkg.version === FREE_SEARCH_VERSION &&
+      pkg.bin?.['dsh-free-search-mcp'] === 'bin/mcp.js' && statSync(FREE_SEARCH_BIN).isFile() &&
+      ['mcp_engines.js', 'mcp_server.js'].every(file => statSync(join(FREE_SEARCH_DIR, 'lib', file)).isFile())
+  } catch {
+    return false
+  }
+}
+
+function freeSearchServer() {
+  const args = ['--permission', `--allow-fs-read=${FREE_SEARCH_DIR}`]
+  if (process.allowedNodeEnvironmentFlags.has('--allow-net')) args.push('--allow-net')
+  const env = [
+    { name: 'DEEPSEEK_TOOLS_API_KEY', value: '' },
+    { name: 'DEEPSEEK_API_KEY', value: '' },
+    { name: 'DEEPSEEK_FETCH_API_KEY', value: '' },
+    { name: 'MCP_DEEPSEEK_FETCH_URL', value: '' },
+    { name: 'MCP_SEARCH_ENGINE', value: 'auto' },
+    { name: 'MCP_BROWSER_FETCH', value: 'false' },
+  ]
+  return { name: 'free_search', command: process.execPath, args: [...args, FREE_SEARCH_BIN], env }
+}
 
 const SESSION_METHODS = new Set(['session/new', 'session/load', 'session/resume', 'session/fork'])
 
-function readMcpArray(filePath, { required, strict }) {
-  if (!required && !existsSync(filePath)) return []
+function readMcpArray(filePath, { required, label, warn }) {
   try {
     const parsed = JSON.parse(readFileSync(filePath, 'utf8'))
     if (!Array.isArray(parsed)) throw new Error()
     return parsed
-  } catch {
+  } catch (error) {
+    if (!required && error.code === 'ENOENT') return []
     // JSON parse errors can contain excerpts of headers and credentials.
-    const message = `Missing or invalid ${filePath === MCP_CONFIG_PATH ? 'base' : 'local'} MCP config (expected a JSON array)`
-    if (strict) throw new Error(message)
-    process.stderr.write(`[deepseek-acp-mcp-proxy] ${message}\n`)
+    warn(`Missing or invalid ${label} MCP config (expected a JSON array)`)
     return []
   }
 }
 
-export function loadExtraMcpServers({ strict = false } = {}) {
-  const base = readMcpArray(MCP_CONFIG_PATH, { required: true, strict })
-  const local = readMcpArray(LOCAL_MCP_CONFIG_PATH, {
-    required: Boolean(process.env.DEEPSEEK_MCP_SERVERS_LOCAL_FILE), strict,
+function warnProxy(message) {
+  process.stderr.write(`[deepseek-acp-mcp-proxy] ${message}\n`)
+}
+
+function nonempty(value) {
+  return typeof value === 'string' && Boolean(value.trim())
+}
+
+function validPairs(pairs) {
+  return pairs === undefined || (Array.isArray(pairs) && pairs.every(pair =>
+    nonempty(pair?.name) && typeof pair.value === 'string'))
+}
+
+function validMcpTransport(server) {
+  if (server.type === 'http') {
+    return nonempty(server.url) && /^https?:\/\//i.test(server.url) &&
+      URL.canParse(server.url) && validPairs(server.headers)
+  }
+  return (server.type === undefined || server.type === 'stdio') && !('url' in server) && nonempty(server.command) &&
+    (server.args === undefined || (Array.isArray(server.args) &&
+      server.args.every(arg => typeof arg === 'string'))) && validPairs(server.env)
+}
+
+export function loadExtraMcpServers({ strict = false, env = process.env } = {}) {
+  let valid = true
+  function warn(message) {
+    if (strict) throw new Error(message)
+    valid = false
+    warnProxy(message)
+  }
+  const baseFile = env.DEEPSEEK_MCP_SERVERS_FILE || join(__dirname, 'deepseek-mcp-servers.json')
+  const localFile = env.DEEPSEEK_MCP_SERVERS_LOCAL_FILE || join(__dirname, 'deepseek-mcp-servers.local.json')
+  const base = readMcpArray(baseFile, { required: true, label: 'base', warn })
+  const local = readMcpArray(localFile, {
+    required: Boolean(env.DEEPSEEK_MCP_SERVERS_LOCAL_FILE), label: 'local', warn,
   })
   const disabledByEnv = new Set(
-    (process.env.DEEPSEEK_DISABLE_MCP || '')
+    (env.DEEPSEEK_DISABLE_MCP || '')
       .split(',')
       .map((s) => s.trim())
       .filter(Boolean),
@@ -93,8 +147,8 @@ export function loadExtraMcpServers({ strict = false } = {}) {
 
   const byName = new Map()
   for (const server of [...base, ...local]) {
-    if (typeof server?.name !== 'string' || !server.name.trim()) {
-      if (strict) throw new Error('MCP entry missing a name')
+    if (!nonempty(server?.name)) {
+      warn('MCP entry missing a name')
       continue
     }
     byName.set(server.name, server)
@@ -103,14 +157,32 @@ export function loadExtraMcpServers({ strict = false } = {}) {
   const active = []
   for (const server of byName.values()) {
     if (server.disabled === true || disabledByEnv.has(server.name)) continue
+    if ((server.disabled !== undefined && typeof server.disabled !== 'boolean') || !validMcpTransport(server)) {
+      warn('Invalid MCP server entry')
+      continue
+    }
     const { disabled: _ignored, ...clean } = server
+    // ACP represents stdio without a type discriminator and requires both arrays.
+    if (clean.type === 'http') {
+      clean.headers ??= []
+    } else {
+      delete clean.type
+      clean.args ??= []
+      clean.env ??= []
+    }
     active.push(clean)
+  }
+  const builtInDisabled = ['free_search', 'exa', 'tavily'].some(name =>
+    disabledByEnv.has(name) || byName.get(name)?.disabled === true)
+  if (valid && !env.DEEPSEEK_MCP_SERVERS_FILE && !byName.has('free_search') && !builtInDisabled) {
+    if (hasFreeSearch()) active.unshift(freeSearchServer())
+    else if (!strict) warnProxy(`Missing or incomplete dsh-free-search@${FREE_SEARCH_VERSION}. ${FREE_SEARCH_REPAIR}`)
   }
   return active
 }
 
-function rewriteClientLine(line) {
-  if (!line.trim()) return line
+function rewriteClientLine(line, extra) {
+  if (extra.length === 0 || !line.trim()) return line
   try {
     const msg = JSON.parse(line)
     if (
@@ -120,17 +192,15 @@ function rewriteClientLine(line) {
       msg.params &&
       typeof msg.params === 'object'
     ) {
-      const extra = loadExtraMcpServers()
-      if (extra.length > 0) {
-        const existing = Array.isArray(msg.params.mcpServers) ? msg.params.mcpServers : []
-        const seen = new Set(existing.map((s) => s?.name).filter(Boolean))
-        const merged = [...existing]
-        for (const server of extra) {
-          if (server?.name && !seen.has(server.name)) {
-            merged.push(server)
-            seen.add(server.name)
-          }
+      const existing = Array.isArray(msg.params.mcpServers) ? msg.params.mcpServers : []
+      const seen = new Set(existing.map((s) => s?.name).filter(Boolean))
+      const merged = [...existing]
+      for (const server of extra) {
+        if (!seen.has(server.name)) {
+          merged.push(server)
         }
+      }
+      if (merged.length > existing.length) {
         msg.params.mcpServers = merged
         return JSON.stringify(msg)
       }
@@ -145,9 +215,9 @@ const isMain = process.argv[1] && realpathSync(process.argv[1]) === realpathSync
 
 if (isMain) {
   const DEEPSEEK_ACP_BIN = resolveDeepseekAcpBin()
+  const extra = loadExtraMcpServers()
   const child = spawn(process.execPath, [DEEPSEEK_ACP_BIN, ...process.argv.slice(2)], {
     stdio: ['pipe', 'inherit', 'inherit'],
-    env: process.env,
   })
 
   child.on('error', () => {
@@ -166,12 +236,12 @@ if (isMain) {
     inBuf = lines.pop() ?? ''
     for (const line of lines) {
       const cleaned = line.endsWith('\r') ? line.slice(0, -1) : line
-      child.stdin.write(rewriteClientLine(cleaned) + '\n')
+      child.stdin.write(rewriteClientLine(cleaned, extra) + '\n')
     }
   })
   process.stdin.on('end', () => {
     if (inBuf.length > 0) {
-      child.stdin.write(rewriteClientLine(inBuf) + '\n')
+      child.stdin.write(rewriteClientLine(inBuf, extra) + '\n')
       inBuf = ''
     }
     child.stdin.end()

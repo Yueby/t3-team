@@ -2,7 +2,7 @@ param(
   [switch]$SkipInstall,
   [switch]$Check,
   [switch]$ConfigureT3,
-  [switch]$NoPi,
+  [switch]$NoPi, # Compatibility with older invocations.
   [switch]$LinkAntigravityMcp
 )
 
@@ -43,8 +43,6 @@ $ruleFiles = @(
   (Join-Path $HOME ".gemini\GEMINI.md")
 )
 $claudeRuleFile = Join-Path $HOME ".claude\CLAUDE.md"
-$piAgentDir = if ($env:PI_CODING_AGENT_DIR) { $env:PI_CODING_AGENT_DIR } else { Join-Path $HOME ".pi\agent" }
-$piRuleFile = Join-Path $piAgentDir "AGENTS.md"
 
 $skillLinks = @(
   (Join-Path $HOME ".codex\skills\t3-team\SKILL.md"),
@@ -58,26 +56,13 @@ function Test-ClaudePresent {
   return [bool]$found -or (Test-Path -LiteralPath (Join-Path $HOME ".claude"))
 }
 
-function Test-PiPresent {
-  if ($NoPi) { return $false }
-  $found = Test-CommandOrPaths -CommandName "pi"
-  return [bool]$found -or (Test-Path -LiteralPath $piAgentDir -PathType Container)
-}
-
 $tools = @(
   @{ Label = "Claude Code (claude)"; Cmd = "claude"; Fallbacks = @((Join-Path $HOME ".local\bin\claude.exe")); Optional = $true; Installer = { Invoke-Expression (Invoke-RestMethod -Uri "https://claude.ai/install.ps1") } },
   @{ Label = "Codex (@openai/codex)"; Cmd = "codex"; Fallbacks = @(); Optional = $false; Installer = { npm install -g @openai/codex } },
   @{ Label = "Antigravity CLI (agy)"; Cmd = "agy"; Fallbacks = @((Join-Path $env:LOCALAPPDATA "agy\bin\agy.exe")); Optional = $false; Installer = { Invoke-Expression (Invoke-RestMethod -Uri "https://antigravity.google/cli/install.ps1") } },
-  @{ Label = "Pi (@earendil-works/pi-coding-agent)"; Cmd = "pi"; Fallbacks = @(); Optional = $false; Installer = { npm install -g @earendil-works/pi-coding-agent } },
   @{ Label = "DeepSeek Harness (@deepseek-ai/dsh)"; Cmd = "dsh"; Fallbacks = @(); Optional = $false; Installer = { npm install -g @deepseek-ai/dsh@latest } },
   @{ Label = "DeepSeek ACP (deepseek-acp)"; Cmd = "deepseek-acp"; Fallbacks = @(); Optional = $false; Installer = { npm install -g deepseek-acp@latest } }
 )
-
-$piOptions = @()
-if ($NoPi) {
-  $tools = @($tools | Where-Object { $_.Cmd -ne 'pi' })
-  $piOptions = @('--no-pi')
-}
 
 function Test-SameFile {
   param([string]$LinkPath, [string]$TargetPath)
@@ -111,9 +96,7 @@ $BlockEnd = "<!-- t3-team:end -->"
 $LegacyHeading = "## Multi-agent orchestration (T3 Code only)"
 $hookContent = "#!/bin/sh`n# Auto re-sync t3-team hardlinks after git pull`npowershell -ExecutionPolicy Bypass -File `"`$HOME/.agents/t3-team/install.ps1`" -SkipInstall`n"
 
-$noPiHook = $hookContent.TrimEnd("`n") + " -NoPi`n"
-$managedHooks = @($hookContent, $noPiHook)
-if ($NoPi) { $hookContent = $noPiHook }
+$managedHooks = @($hookContent, ($hookContent.TrimEnd("`n") + " -NoPi`n"))
 
 function Get-ManagedBlock {
   param([Parameter(Mandatory = $true)][string]$SourcePath)
@@ -216,7 +199,7 @@ if ($Check) {
     $found = Test-CommandOrPaths -CommandName $t.Cmd -FallbackPaths $t.Fallbacks
     if ($found) {
       Write-Host "OK      $($t.Label) ($found)"
-    } elseif ($t.Optional -or $t.Cmd -eq 'pi') {
+    } elseif ($t.Optional) {
       Write-Host "NOTE    optional $($t.Label) not installed"
     } else {
       Write-Host "FAIL    missing $($t.Label)"
@@ -240,11 +223,6 @@ if ($Check) {
   } else {
     Write-Host "NOTE    skipping optional ~/.claude rules & skill (Claude Code not installed)"
   }
-  if (Test-PiPresent) {
-    if (-not (Test-ManagedRules -Path $piRuleFile -Block $rulesBlock)) { $checkFail++ }
-  } else {
-    Write-Host "NOTE    skipping Pi rules (absent or opted out)"
-  }
 
   $hookPath = Join-Path $targetRoot ".git\hooks\post-merge"
   if (Test-Path -LiteralPath (Join-Path $targetRoot ".git")) {
@@ -257,12 +235,14 @@ if ($Check) {
   }
 
   Write-Host ""
-  Write-Host "=== Doctor: deepseek-acp version, T3 settings & search MCPs ==="
+  Write-Host "=== Doctor: deepseek-acp version, T3 settings & search tools ==="
   $patchHelper = Join-Path $targetRoot "setup-helper.mjs"
   if ($nodeCmd -and (Test-Path -LiteralPath $patchHelper)) {
     & node $patchHelper --check
     if ($LASTEXITCODE -ne 0) { $checkFail++ }
-    & node $patchHelper --check-t3 @piOptions
+    & node $patchHelper --check-t3
+    if ($LASTEXITCODE -ne 0) { $checkFail++ }
+    & node $patchHelper --check-free-search
     if ($LASTEXITCODE -ne 0) { $checkFail++ }
     & node $patchHelper --check-mcp
     if ($LASTEXITCODE -ne 0) { $checkFail++ }
@@ -278,6 +258,25 @@ if ($Check) {
   } else {
     Write-Host "=== Found $checkFail issue(s) ==="
     exit 1
+  }
+}
+
+$packageFiles = @(
+  "T3_RULES.md",
+  "SKILL.md",
+  "README.md",
+  "SETUP_WITH_AI.md",
+  "deepseek-acp-mcp-proxy.mjs",
+  "deepseek-mcp-servers.json",
+  "setup-helper.mjs",
+  "install.ps1",
+  "install.sh"
+)
+$roleFiles = @("roles\designer.md", "roles\explorer.md", "roles\fixer.md", "roles\oracle.md")
+foreach ($item in ($packageFiles + $roleFiles)) {
+  $sourcePath = Join-Path $scriptDir $item
+  if (-not (Test-Path -LiteralPath $sourcePath -PathType Leaf)) {
+    throw "Missing $sourcePath. Use a complete t3-team checkout and rerun setup."
   }
 }
 
@@ -340,27 +339,38 @@ Write-Host "=== Step 2: Syncing t3-team rules & skills ==="
 if ($scriptDir.TrimEnd('\') -ine $targetRoot.TrimEnd('\')) {
   Write-Host "Installing package into $targetRoot ..."
   New-Item -ItemType Directory -Force -Path $targetRoot | Out-Null
-  $items = @(
-    "T3_RULES.md",
-    "SKILL.md",
-    "README.md",
-    "SETUP_WITH_AI.md",
-    "deepseek-acp-mcp-proxy.mjs",
-    "deepseek-mcp-servers.json",
-    "setup-helper.mjs",
-    "install.ps1",
-    "install.sh"
-  )
-  foreach ($item in $items) {
-    $srcItem = Join-Path $scriptDir $item
-    if (Test-Path -LiteralPath $srcItem) {
-      Copy-Item -LiteralPath $srcItem -Destination (Join-Path $targetRoot $item) -Force
-    }
+  foreach ($item in $packageFiles) {
+    Copy-Item -LiteralPath (Join-Path $scriptDir $item) -Destination (Join-Path $targetRoot $item) -Force
   }
   $destRoles = Join-Path $targetRoot "roles"
   New-Item -ItemType Directory -Force -Path $destRoles | Out-Null
   Get-ChildItem -LiteralPath (Join-Path $scriptDir "roles") -File -Filter "*.md" |
     Copy-Item -Destination $destRoles -Force
+}
+
+$patchHelper = Join-Path $targetRoot "setup-helper.mjs"
+$freeSearchReady = $false
+if (Get-Command node -ErrorAction SilentlyContinue) {
+  & node $patchHelper --check-free-search --quiet
+  $freeSearchReady = $LASTEXITCODE -eq 0
+}
+if (-not $freeSearchReady) {
+  if ($SkipInstall) {
+    Write-Warning "Cannot verify dsh-free-search. Rerun install.ps1 without -SkipInstall to install it."
+  } else {
+    Write-Host "MISSING dsh-free-search -> installing..."
+    $runtime = Join-Path $targetRoot ".runtime"
+    try {
+      New-Item -ItemType Directory -Force -Path $runtime | Out-Null
+      npm install --prefix $runtime --ignore-scripts --no-save --no-package-lock --legacy-peer-deps --no-audit --no-fund dsh-free-search@1.7.0
+      if ($LASTEXITCODE -ne 0) { throw "npm exited with code $LASTEXITCODE" }
+      & node $patchHelper --check-free-search
+      if ($LASTEXITCODE -ne 0) { $failures.Add("dsh-free-search") | Out-Null }
+    } catch {
+      Write-Warning "FAILED  dsh-free-search : $($_.Exception.Message)"
+      $failures.Add("dsh-free-search") | Out-Null
+    }
+  }
 }
 
 function Set-SafeHardLink {
@@ -409,11 +419,6 @@ if (Test-ClaudePresent) {
 } else {
   Write-Host "NOTE    skipping optional ~/.claude rules & skill (Claude Code not installed)"
 }
-if (Test-PiPresent) {
-  Set-ManagedRules -Path $piRuleFile -Block $rulesBlock
-} else {
-  Write-Host "NOTE    skipping Pi rules (absent or opted out)"
-}
 
 # 3. Install git post-merge hook so `git pull` never silently leaves broken hardlinks
 $gitHooksDir = Join-Path $targetRoot ".git\hooks"
@@ -434,7 +439,6 @@ if (Test-Path -LiteralPath (Join-Path $targetRoot ".git")) {
 }
 
 # 4. Ensure deepseek-acp is >= 0.14.0 (auto-upgrade in install mode; warn only in -SkipInstall / post-merge)
-$patchHelper = Join-Path $targetRoot "setup-helper.mjs"
 if ((Test-Path -LiteralPath $patchHelper) -and (Get-Command node -ErrorAction SilentlyContinue)) {
   if (-not $SkipInstall) {
     Write-Host ""
@@ -462,12 +466,15 @@ if ((Test-Path -LiteralPath $patchHelper) -and (Get-Command node -ErrorAction Si
   }
 }
 
-# 5. Optional: configure T3 Code providers and Pi's Kimi model
-if ($ConfigureT3 -and (Test-Path -LiteralPath $patchHelper) -and (Get-Command node -ErrorAction SilentlyContinue)) {
+# 5. Optional: configure DeepSeek Harness in T3 Code
+if ($ConfigureT3) {
   Write-Host ""
-  Write-Host "=== Step 4: Configuring T3 Code providers ==="
-  & node $patchHelper --configure-t3 @piOptions
-  if ($LASTEXITCODE -ne 0) {
+  Write-Host "=== Step 4: Configuring DeepSeek Harness in T3 Code ==="
+  if ((Test-Path -LiteralPath $patchHelper) -and (Get-Command node -ErrorAction SilentlyContinue)) {
+    & node $patchHelper --configure-t3
+    if ($LASTEXITCODE -ne 0) { $failures.Add("configure-t3") | Out-Null }
+  } else {
+    Write-Warning "Cannot run setup-helper.mjs. Install Node.js and use a complete t3-team checkout."
     $failures.Add("configure-t3") | Out-Null
   }
 }
@@ -494,17 +501,12 @@ $proxyPath = Join-Path $targetRoot "deepseek-acp-mcp-proxy.mjs"
 
 Write-Host ""
 Write-Host "=== Done! Next steps in T3 Code ==="
-Write-Host "1. Configure DeepSeek API Key (first-time setup): run 'deepseek-acp --setup' in terminal (or set DEEPSEEK_API_KEY in T3 Code -> DeepSeek Harness -> Environment)."
+Write-Host "1. Configure credentials for your selected DSH provider. For official DeepSeek, run 'deepseek-acp --setup'. See SETUP_WITH_AI.md for custom providers, Kimi, and optional Gemini routes."
 Write-Host "2. Enable DeepSeek Harness, Codex and Antigravity in T3 Code."
-if (-not $NoPi) {
-  Write-Host "   For Pi Kimi, enable Pi and keep the existing provider for kimi-k3.2-flash."
-  Write-Host "   For a new kimi-api provider, set KIMI_BASE_URL before -ConfigureT3 and supply KIMI_API_KEY in Pi's T3 Code Environment or the environment that launches T3 Code."
-}
 Write-Host "3. In T3 Code -> DeepSeek Harness provider settings (auto-configured if you passed -ConfigureT3):"
 Write-Host "   commandPath : $nodePath"
 Write-Host "   commandArgs : [$proxyPath]"
-$checkOptions = if ($NoPi) { "-Check -NoPi" } else { "-Check" }
-Write-Host "4. Restart T3 Code, then run 'powershell -ExecutionPolicy Bypass -File `"$targetRoot\install.ps1`" $checkOptions' anytime to diagnose."
+Write-Host "4. Restart T3 Code, then run 'powershell -ExecutionPolicy Bypass -File `"$targetRoot\install.ps1`" -Check' anytime to diagnose."
 
 if ($failures.Count -gt 0) {
   Write-Warning "Some steps failed: $($failures -join ', '). Re-run after checking network/permissions."
