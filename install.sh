@@ -4,11 +4,13 @@ set -euo pipefail
 SKIP_INSTALL=0
 CHECK_ONLY=0
 CONFIGURE_T3=0
+PI_OPTION=""
 for arg in "$@"; do
   case "$arg" in
     --skip-install) SKIP_INSTALL=1 ;;
     --check) CHECK_ONLY=1 ;;
     --configure-t3) CONFIGURE_T3=1 ;;
+    --no-pi) PI_OPTION="--no-pi" ;;
     *) echo "Unknown option: $arg" >&2; exit 1 ;;
   esac
 done
@@ -39,6 +41,7 @@ has_claude() {
 }
 
 has_pi() {
+  [ -z "$PI_OPTION" ] || return 1
   find_tool "pi" >/dev/null 2>&1 || [ -d "$PI_AGENT_DIR" ]
 }
 
@@ -71,6 +74,7 @@ HOOK_COMMAND='"$HOME/.agents/t3-team/install.sh" --skip-install'
 managed_hook() {
   [ -f "$1" ] && [ ! -L "$1" ] || return 1
   printf '%s\nbash %s\n' "$HOOK_HEADER" "$HOOK_COMMAND" | cmp -s - "$1" ||
+    printf '%s\nbash %s --no-pi\n' "$HOOK_HEADER" "$HOOK_COMMAND" | cmp -s - "$1" ||
     printf '%s\n%s\n' "$HOOK_HEADER" "$HOOK_COMMAND" | cmp -s - "$1"
 }
 
@@ -200,8 +204,11 @@ if [ "$CHECK_ONLY" -eq 1 ]; then
     "DeepSeek Harness (@deepseek-ai/dsh)|dsh|" \
     "DeepSeek ACP (deepseek-acp)|deepseek-acp|"; do
     IFS='|' read -r label cmd fallback <<< "$spec"
+    if [ "$cmd" = pi ] && [ -n "$PI_OPTION" ]; then continue; fi
     if found="$(find_tool "$cmd" ${fallback:+"$fallback"})"; then
       echo "OK      $label ($found)"
+    elif [ "$cmd" = pi ]; then
+      echo "NOTE    optional $label not installed"
     else
       echo "FAIL    missing $label"
       CHECK_FAIL=$((CHECK_FAIL + 1))
@@ -227,7 +234,7 @@ if [ "$CHECK_ONLY" -eq 1 ]; then
   if has_pi; then
     check_managed_rules "$PI_RULE_FILE" "$BLOCK_TMP" || CHECK_FAIL=$((CHECK_FAIL + 1))
   else
-    echo "NOTE    skipping Pi rules (Pi not installed)"
+    echo "NOTE    skipping Pi rules (absent or opted out)"
   fi
   rm -f "$BLOCK_TMP"
 
@@ -243,7 +250,7 @@ if [ "$CHECK_ONLY" -eq 1 ]; then
   echo "=== Doctor: deepseek-acp version, T3 settings & search MCPs ==="
   if command -v node >/dev/null 2>&1 && [ -f "$TARGET_ROOT/setup-helper.mjs" ]; then
     node "$TARGET_ROOT/setup-helper.mjs" --check || CHECK_FAIL=$((CHECK_FAIL + 1))
-    node "$TARGET_ROOT/setup-helper.mjs" --check-t3 || CHECK_FAIL=$((CHECK_FAIL + 1))
+    node "$TARGET_ROOT/setup-helper.mjs" --check-t3 ${PI_OPTION:+"$PI_OPTION"} || CHECK_FAIL=$((CHECK_FAIL + 1))
     node "$TARGET_ROOT/setup-helper.mjs" --check-mcp || CHECK_FAIL=$((CHECK_FAIL + 1))
   else
     echo "FAIL    cannot run $TARGET_ROOT/setup-helper.mjs"
@@ -302,8 +309,10 @@ if [ "$SKIP_INSTALL" -eq 0 ]; then
     "npm install -g @openai/codex"
   ensure_tool "Antigravity CLI (agy)" "agy" "$HOME/.local/bin/agy" \
     "curl -fsSL https://antigravity.google/cli/install.sh | bash"
-  ensure_tool "Pi (@earendil-works/pi-coding-agent)" "pi" "" \
-    "npm install -g @earendil-works/pi-coding-agent"
+  if [ -z "$PI_OPTION" ]; then
+    ensure_tool "Pi (@earendil-works/pi-coding-agent)" "pi" "" \
+      "npm install -g @earendil-works/pi-coding-agent"
+  fi
   ensure_tool "DeepSeek Harness (@deepseek-ai/dsh)" "dsh" "" \
     "npm install -g @deepseek-ai/dsh@latest"
   ensure_tool "DeepSeek ACP (deepseek-acp)" "deepseek-acp" "" \
@@ -360,7 +369,7 @@ fi
 if has_pi; then
   set_managed_rules "$PI_RULE_FILE" "$BLOCK_TMP"
 else
-  echo "NOTE    skipping Pi rules (Pi not installed)"
+  echo "NOTE    skipping Pi rules (absent or opted out)"
 fi
 rm -f "$BLOCK_TMP"
 trap - EXIT
@@ -372,7 +381,7 @@ if [ -d "$TARGET_ROOT/.git" ]; then
     echo "WARN    preserving existing post-merge hook. Run bash \"$TARGET_ROOT/install.sh\" --skip-install after updates."
   else
     tmp="$(mktemp "$hook.t3tmp.XXXXXX")"
-    printf '%s\nbash %s\n' "$HOOK_HEADER" "$HOOK_COMMAND" > "$tmp"
+    printf '%s\nbash %s%s\n' "$HOOK_HEADER" "$HOOK_COMMAND" "${PI_OPTION:+ $PI_OPTION}" > "$tmp"
     chmod +x "$tmp"
     mv -f "$tmp" "$hook"
     echo "OK      git post-merge hook installed ($hook)"
@@ -402,20 +411,23 @@ fi
 
 if [ "$CONFIGURE_T3" -eq 1 ] && [ -f "$TARGET_ROOT/setup-helper.mjs" ] && command -v node >/dev/null 2>&1; then
   echo ""
-  echo "=== Step 4: Configuring T3 Code and Pi Kimi ==="
-  node "$TARGET_ROOT/setup-helper.mjs" --configure-t3 || INSTALL_FAILURES+=("configure-t3")
+  echo "=== Step 4: Configuring T3 Code providers ==="
+  node "$TARGET_ROOT/setup-helper.mjs" --configure-t3 ${PI_OPTION:+"$PI_OPTION"} || INSTALL_FAILURES+=("configure-t3")
 fi
 
 NODE_PATH="$(command -v node || echo node)"
 echo ""
 echo "=== Done! Next steps in T3 Code ==="
 echo "1. Configure DeepSeek API Key (first-time setup): run 'deepseek-acp --setup' in terminal (or set DEEPSEEK_API_KEY in T3 Code -> DeepSeek Harness -> Environment)."
-echo "2. Enable Pi (--no-extensions), DeepSeek Harness, Codex and Antigravity in T3 Code. Keep the existing provider for kimi-k3.2-flash."
-echo "   For a new kimi-api provider, set KIMI_BASE_URL before running with --configure-t3 and supply KIMI_API_KEY in Pi's T3 Code Environment or the environment that launches T3 Code."
+echo "2. Enable DeepSeek Harness, Codex and Antigravity in T3 Code."
+if [ -z "$PI_OPTION" ]; then
+  echo "   For Pi Kimi, enable Pi and keep the existing provider for kimi-k3.2-flash."
+  echo "   For a new kimi-api provider, set KIMI_BASE_URL before --configure-t3 and supply KIMI_API_KEY in Pi's T3 Code Environment or the environment that launches T3 Code."
+fi
 echo "3. In T3 Code -> DeepSeek Harness provider settings (auto-configured if you passed --configure-t3):"
 echo "   commandPath : $NODE_PATH"
 echo "   commandArgs : [$TARGET_ROOT/deepseek-acp-mcp-proxy.mjs]"
-echo "4. Restart T3 Code, then run bash \"$TARGET_ROOT/install.sh\" --check anytime to diagnose."
+echo "4. Restart T3 Code, then run bash \"$TARGET_ROOT/install.sh\" --check${PI_OPTION:+ $PI_OPTION} anytime to diagnose."
 
 if [ "${#INSTALL_FAILURES[@]}" -gt 0 ]; then
   echo "WARN: Some steps failed: ${INSTALL_FAILURES[*]}" >&2

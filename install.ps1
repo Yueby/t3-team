@@ -2,6 +2,7 @@ param(
   [switch]$SkipInstall,
   [switch]$Check,
   [switch]$ConfigureT3,
+  [switch]$NoPi,
   [switch]$LinkAntigravityMcp
 )
 
@@ -58,6 +59,7 @@ function Test-ClaudePresent {
 }
 
 function Test-PiPresent {
+  if ($NoPi) { return $false }
   $found = Test-CommandOrPaths -CommandName "pi"
   return [bool]$found -or (Test-Path -LiteralPath $piAgentDir -PathType Container)
 }
@@ -70,6 +72,12 @@ $tools = @(
   @{ Label = "DeepSeek Harness (@deepseek-ai/dsh)"; Cmd = "dsh"; Fallbacks = @(); Optional = $false; Installer = { npm install -g @deepseek-ai/dsh@latest } },
   @{ Label = "DeepSeek ACP (deepseek-acp)"; Cmd = "deepseek-acp"; Fallbacks = @(); Optional = $false; Installer = { npm install -g deepseek-acp@latest } }
 )
+
+$piOptions = @()
+if ($NoPi) {
+  $tools = @($tools | Where-Object { $_.Cmd -ne 'pi' })
+  $piOptions = @('--no-pi')
+}
 
 function Test-SameFile {
   param([string]$LinkPath, [string]$TargetPath)
@@ -102,6 +110,10 @@ $BlockBegin = "<!-- t3-team:begin -->"
 $BlockEnd = "<!-- t3-team:end -->"
 $LegacyHeading = "## Multi-agent orchestration (T3 Code only)"
 $hookContent = "#!/bin/sh`n# Auto re-sync t3-team hardlinks after git pull`npowershell -ExecutionPolicy Bypass -File `"`$HOME/.agents/t3-team/install.ps1`" -SkipInstall`n"
+
+$noPiHook = $hookContent.TrimEnd("`n") + " -NoPi`n"
+$managedHooks = @($hookContent, $noPiHook)
+if ($NoPi) { $hookContent = $noPiHook }
 
 function Get-ManagedBlock {
   param([Parameter(Mandatory = $true)][string]$SourcePath)
@@ -204,7 +216,7 @@ if ($Check) {
     $found = Test-CommandOrPaths -CommandName $t.Cmd -FallbackPaths $t.Fallbacks
     if ($found) {
       Write-Host "OK      $($t.Label) ($found)"
-    } elseif ($t.Optional) {
+    } elseif ($t.Optional -or $t.Cmd -eq 'pi') {
       Write-Host "NOTE    optional $($t.Label) not installed"
     } else {
       Write-Host "FAIL    missing $($t.Label)"
@@ -231,13 +243,13 @@ if ($Check) {
   if (Test-PiPresent) {
     if (-not (Test-ManagedRules -Path $piRuleFile -Block $rulesBlock)) { $checkFail++ }
   } else {
-    Write-Host "NOTE    skipping Pi rules (Pi not installed)"
+    Write-Host "NOTE    skipping Pi rules (absent or opted out)"
   }
 
   $hookPath = Join-Path $targetRoot ".git\hooks\post-merge"
   if (Test-Path -LiteralPath (Join-Path $targetRoot ".git")) {
     if ((Test-Path -LiteralPath $hookPath -PathType Leaf) -and
-        [System.IO.File]::ReadAllText($hookPath).Replace("`r`n", "`n") -ceq $hookContent) {
+        $managedHooks -ccontains [System.IO.File]::ReadAllText($hookPath).Replace("`r`n", "`n")) {
       Write-Host "OK      git post-merge hook ($hookPath)"
     } else {
       Write-Host "WARN    no t3-team post-merge hook. Run install.ps1 -SkipInstall after updates."
@@ -250,7 +262,7 @@ if ($Check) {
   if ($nodeCmd -and (Test-Path -LiteralPath $patchHelper)) {
     & node $patchHelper --check
     if ($LASTEXITCODE -ne 0) { $checkFail++ }
-    & node $patchHelper --check-t3
+    & node $patchHelper --check-t3 @piOptions
     if ($LASTEXITCODE -ne 0) { $checkFail++ }
     & node $patchHelper --check-mcp
     if ($LASTEXITCODE -ne 0) { $checkFail++ }
@@ -400,7 +412,7 @@ if (Test-ClaudePresent) {
 if (Test-PiPresent) {
   Set-ManagedRules -Path $piRuleFile -Block $rulesBlock
 } else {
-  Write-Host "NOTE    skipping Pi rules (Pi not installed)"
+  Write-Host "NOTE    skipping Pi rules (absent or opted out)"
 }
 
 # 3. Install git post-merge hook so `git pull` never silently leaves broken hardlinks
@@ -409,8 +421,11 @@ if (Test-Path -LiteralPath (Join-Path $targetRoot ".git")) {
   New-Item -ItemType Directory -Force -Path $gitHooksDir | Out-Null
   $hookPath = Join-Path $gitHooksDir "post-merge"
   if (Test-Path -LiteralPath $hookPath) {
-    if ([System.IO.File]::ReadAllText($hookPath).Replace("`r`n", "`n") -cne $hookContent) {
+    $existingHook = [System.IO.File]::ReadAllText($hookPath).Replace("`r`n", "`n")
+    if ((Get-Item -LiteralPath $hookPath -Force).LinkType -or $managedHooks -cnotcontains $existingHook) {
       Write-Warning "Preserving existing post-merge hook. Run install.ps1 -SkipInstall after updates."
+    } elseif ($existingHook -cne $hookContent) {
+      [System.IO.File]::WriteAllText($hookPath, $hookContent, (New-Object System.Text.UTF8Encoding($false)))
     }
   } else {
     [System.IO.File]::WriteAllText($hookPath, $hookContent, (New-Object System.Text.UTF8Encoding($false)))
@@ -450,8 +465,8 @@ if ((Test-Path -LiteralPath $patchHelper) -and (Get-Command node -ErrorAction Si
 # 5. Optional: configure T3 Code providers and Pi's Kimi model
 if ($ConfigureT3 -and (Test-Path -LiteralPath $patchHelper) -and (Get-Command node -ErrorAction SilentlyContinue)) {
   Write-Host ""
-  Write-Host "=== Step 4: Configuring T3 Code and Pi Kimi ==="
-  & node $patchHelper --configure-t3
+  Write-Host "=== Step 4: Configuring T3 Code providers ==="
+  & node $patchHelper --configure-t3 @piOptions
   if ($LASTEXITCODE -ne 0) {
     $failures.Add("configure-t3") | Out-Null
   }
@@ -480,12 +495,16 @@ $proxyPath = Join-Path $targetRoot "deepseek-acp-mcp-proxy.mjs"
 Write-Host ""
 Write-Host "=== Done! Next steps in T3 Code ==="
 Write-Host "1. Configure DeepSeek API Key (first-time setup): run 'deepseek-acp --setup' in terminal (or set DEEPSEEK_API_KEY in T3 Code -> DeepSeek Harness -> Environment)."
-Write-Host "2. Enable Pi (--no-extensions), DeepSeek Harness, Codex and Antigravity in T3 Code. Keep the existing provider for kimi-k3.2-flash."
-Write-Host "   For a new kimi-api provider, set KIMI_BASE_URL before running with -ConfigureT3 and supply KIMI_API_KEY in Pi's T3 Code Environment or the environment that launches T3 Code."
+Write-Host "2. Enable DeepSeek Harness, Codex and Antigravity in T3 Code."
+if (-not $NoPi) {
+  Write-Host "   For Pi Kimi, enable Pi and keep the existing provider for kimi-k3.2-flash."
+  Write-Host "   For a new kimi-api provider, set KIMI_BASE_URL before -ConfigureT3 and supply KIMI_API_KEY in Pi's T3 Code Environment or the environment that launches T3 Code."
+}
 Write-Host "3. In T3 Code -> DeepSeek Harness provider settings (auto-configured if you passed -ConfigureT3):"
 Write-Host "   commandPath : $nodePath"
 Write-Host "   commandArgs : [$proxyPath]"
-Write-Host "4. Restart T3 Code, then run 'powershell -ExecutionPolicy Bypass -File `"$targetRoot\install.ps1`" -Check' anytime to diagnose."
+$checkOptions = if ($NoPi) { "-Check -NoPi" } else { "-Check" }
+Write-Host "4. Restart T3 Code, then run 'powershell -ExecutionPolicy Bypass -File `"$targetRoot\install.ps1`" $checkOptions' anytime to diagnose."
 
 if ($failures.Count -gt 0) {
   Write-Warning "Some steps failed: $($failures -join ', '). Re-run after checking network/permissions."

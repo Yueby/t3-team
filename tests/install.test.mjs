@@ -45,7 +45,7 @@ function fixture(t, shell) {
   copyFileSync(resolve(import.meta.dirname, '..', script), join(src, script))
   mkdirSync(dirname(hook), { recursive: true })
 
-  function run({ from = src, mcp = false, fail = false, install = false } = {}) {
+  function run({ from = src, mcp = false, fail = false, install = false, noPi = false } = {}) {
     const env = {
       ...process.env, HOME: home, USERPROFILE: home, LOCALAPPDATA: join(home, 'local'),
       PI_CODING_AGENT_DIR: piDir, TEST_HOME: home, TEST_SRC: from, TEST_BIN: bin,
@@ -68,9 +68,9 @@ function fixture(t, shell) {
         [ "$HOME" -ef "$PWD/home" ] || exit 99
         if [ "$TEST_INSTALL" = 1 ]; then
           export PATH="$TEST_BIN:/usr/bin:/bin"
-          exec bash "$TEST_SRC/install.sh"
+          exec bash "$TEST_SRC/install.sh" ${noPi ? '--no-pi' : ''}
         fi
-        exec bash "$TEST_SRC/install.sh" --skip-install
+        exec bash "$TEST_SRC/install.sh" --skip-install ${noPi ? '--no-pi' : ''}
       `], { cwd: dir, env, encoding: 'utf8' })
     } else {
       result = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', `
@@ -78,7 +78,7 @@ function fixture(t, shell) {
         Set-Variable -Name HOME -Scope Global -Force -Value $env:TEST_HOME
         if ($HOME -ne (Join-Path $PWD 'home')) { exit 99 }
         if ($env:TEST_INSTALL -eq '1') { $env:Path = "$env:TEST_BIN;$env:SystemRoot\\System32" }
-        & (Join-Path $env:TEST_SRC 'install.ps1') ${install ? '' : '-SkipInstall'} ${mcp ? '-LinkAntigravityMcp' : ''}
+        & (Join-Path $env:TEST_SRC 'install.ps1') ${install ? '' : '-SkipInstall'} ${mcp ? '-LinkAntigravityMcp' : ''} ${noPi ? '-NoPi' : ''}
       `], { cwd: dir, env, encoding: 'utf8' })
     }
     if (result.error) throw result.error
@@ -160,10 +160,21 @@ for (const shell of ['bash', 'powershell']) {
         'copy /y "%TEST_BIN%\\codex.cmd" "%TEST_BIN%\\pi.cmd" >nul',
       ].join('\r\n') + '\r\n')
     }
+    const piRules = join(f.piDir, 'AGENTS.md')
+    put(piRules, 'preserve me\n')
+    f.run({ install: true, noPi: true })
+    assert.equal(existsSync(f.npmLog), false)
+    assert.equal(read(piRules), 'preserve me\n')
+    assert.match(read(f.hook), /(?:--no-pi|-NoPi)\n$/)
     assert.match(f.run({ install: true }), /INST +Pi \(@earendil-works\/pi-coding-agent\)/)
+    assert.doesNotMatch(read(f.hook), /--no-pi|-NoPi/)
     assert.match(f.run({ install: true }), /OK +Pi \(@earendil-works\/pi-coding-agent\)/)
     assert.equal(read(f.npmLog).trim(), 'install -g @earendil-works/pi-coding-agent')
     assert.match(read(join(f.piDir, 'AGENTS.md')), /managed/)
+    put(piRules, 'existing separate Pi install\n')
+    f.run({ noPi: true })
+    assert.equal(read(piRules), 'existing separate Pi install\n')
+    assert.match(read(f.hook), /(?:--no-pi|-NoPi)\n$/)
     assert.equal(existsSync(join(f.home, '.pi')), false)
   })
 }

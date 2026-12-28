@@ -60,7 +60,15 @@ test('Explorer falls back to read-only DSH and only the other three roles use Ge
 
 test('Explorer separates missing search tools from account failure and keeps Pi read-only instructions', () => {
   const prompt = readFileSync(new URL('../roles/explorer.md', import.meta.url), 'utf8')
-  assert.match(skill, /runtimeMode: "approval-required"/)
+  assert.match(skill, /runtimeMode: "inherit"/)
+  assert.doesNotMatch(skill, /runtimeMode: "approval-required"/)
+  assert.match(skill, /Use DSH for enforced read-only access/)
+  assert.match(skill, /Pi is excluded by the user, absent, disabled/)
+  assert.match(skill, /hand off only the outstanding lookup to DSH once/)
+  assert.match(skill, /<provider>::kimi-k3\.2-flash/)
+  for (const name of ['fffind', 'ffgrep', 'context7_resolve_library_id', 'context7_get_library_docs', 'web_search', 'fetch_content']) {
+    assert.ok(prompt.includes('`' + name + '`'), name)
+  }
   assert.match(skill, /Missing tools do not exhaust an account/)
   assert.match(skill, /Never select .*deepseek-official.* if a custom route exists/)
   assert.match(prompt, /READ-ONLY/)

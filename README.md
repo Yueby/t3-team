@@ -17,7 +17,7 @@ Portable T3 Code multi-agent orchestration pack with Pi Kimi for Explorer, DeepS
 Clone this repo (or copy the folder) to the new machine, then paste this prompt into your AI assistant (Claude / Codex / Antigravity / T3 Code):
 
 ```text
-请阅读 ~/.agents/t3-team/SETUP_WITH_AI.md，按里面的步骤帮我检查并补全本机的 T3 Code 多 Agent 环境（缺失 CLI、按模型 ID 识别 Pi 的 kimi-k3.2-flash 和配置 --no-extensions 启动参数、DeepSeek Harness 备用路由和搜索 MCP、硬链接校验及两条路由的冒烟测试）。
+请阅读 ~/.agents/t3-team/SETUP_WITH_AI.md，按步骤检查并补全本机 T3 Code 多 Agent 环境。配置 DeepSeek Harness 和搜索 MCP。使用 Pi 时识别 kimi-k3.2-flash，按需加载三个搜索插件，验证权限与检索。若我选择不用 Pi，跳过 Pi 安装与配置，直接验证 DSH。检查硬链接并实测已选路由。
 ```
 
 ## Roles
@@ -38,12 +38,23 @@ Defined in `SKILL.md` ("Same-Driver Failover" and "Cross-Driver Fallback"):
 - **Slow startup** — Each task with a compatible spare account gets one initial 45-second wait, including parallel work and retries. The wait includes queue time. If the task is still starting with no pending input, approval or child runs, the orchestrator can cancel it and switch accounts after cancellation is confirmed. Running tasks have no time limit from this check. Explicit account choices, required async calls and native subagents are exempt. Hosts that serialize calls may delay the next dispatch by up to 45 seconds per initial wait.
 - **Same-driver multi-account rotation**: when a role's provider account fails (quota, rate limit, auth expired, session failed to start, repeated network errors), the orchestrator switches to another logged-in instance of the **same** provider (e.g. `antigravity` -> `antigravity_2`). The pool is derived at runtime from `orchestrator_capabilities` (same `driverKind`, `canRunChildTask: true`, no `constraints`); no extra instance names are hardcoded. To add an account, add and sign in to another instance of that provider in T3 Code settings.
 - **Explorer fallback**: use DeepSeek Harness Flash with `sandbox: "read-only"` when Pi Kimi is unavailable or all eligible accounts fail with quota, credit, rate-limit or auth errors. Prefer the configured custom Flash route. Slow startup and transient errors alone never trigger this switch.
-- **Search and sandboxing**: T3 Code launches Pi with `--no-extensions`. Terminal Pi remains unchanged. Pi 1.12 disables its built-in MCP extension with this flag. Tasks that need a missing search MCP or enforced read-only access use DSH for that scope. Subsequent local tasks stay on Kimi. The Pi child uses `approval-required` and a read-only brief, which still allow tools to be visible.
+- **Search** — T3 starts Pi with `--no-extensions` and explicit `-e` paths for installed search packages only. The installer leaves terminal Pi settings alone. If a tool is missing, rate-limited or cannot retrieve usable content, hand only the unresolved lookup to DSH. The same upstream service may still be rate-limited there.
+- **Permissions** — Pi Explorer uses `runtimeMode: "inherit"`. It follows a read-only brief but can inherit full access, including writes. A supervised parent can still require approvals. Choose DSH with `sandbox: "read-only"` for enforced isolation.
 - **Gemini fallbacks**: after quota, credit, rate-limit or auth exhaustion, Fixer uses `gemini-api/gemini-helium`, Designer uses `gemini-api/gemini-4-neon` and Oracle uses `gemini-api/gemini-4-carbon` on Pi with `thinking: high`. Fixer may use Neon when a complete catalog confirms Helium is absent. A failed fallback ends the attempt. Report switches and reset rotation state on new threads.
 
 ## Upgrade an existing installation
 
 The post-merge hook syncs prompts and hardlinks with `-SkipInstall`. To migrate an existing Explorer, follow step 2 below once with `-ConfigureT3` or `--configure-t3`. Keep DSH enabled. Any Pi provider already serving `kimi-k3.2-flash` can keep its name, endpoint and key variable. For ambiguous matches, select an existing provider with `T3_TEAM_KIMI_PROVIDER` for setup and doctor checks. Confirm the full ID in T3 Code when prompted.
+
+**Using DSH without Pi** — Add `-NoPi` on Windows or `--no-pi` on macOS/Linux to install, configure and check commands. The managed update hook remembers that choice. Existing Pi settings are left untouched. Disable Pi in T3 or explicitly exclude it from delegation if it is already available. DSH runs Explorer with its own search MCPs. Gemini fallbacks require Pi. For Kimi on DSH, verify the exact `<provider>::kimi-k3.2-flash` and read-only support in the T3 catalog before selecting it. A Pi model entry does not configure DSH.
+
+| Optional Pi package | Explorer tools |
+|---|---|
+| `pi-web-access` | `web_search`, `fetch_content` |
+| `@dreki-gg/pi-context7` | Library resolution and documentation |
+| `@ff-labs/pi-fff` | `fffind`, `ffgrep` in tools-only mode |
+
+See [setup and live checks](SETUP_WITH_AI.md#25-pi-kimi-for-explorer) to install any missing packages. Rerun configuration after adding or removing packages. Setup manages `-e <absolute path>` entries matching these three Pi npm entry points and removes stale paths. Use `--extension` for an explicit path you want to keep across profile changes.
 
 ## Install on a New Machine
 
@@ -64,6 +75,7 @@ Prerequisite: Node.js `>= 24.22.3` LTS (or `>= 26.13.1`) recommended (`@deepseek
      powershell -ExecutionPolicy Bypass -File "$HOME\.agents\t3-team\install.ps1" -ConfigureT3
      ```
      - `-ConfigureT3` — back up and configure T3 Code for DSH and Pi, then add the missing Kimi model to the local Pi catalog.
+     - `-NoPi` — skip Pi installation, configuration, rules and checks.
      - `-Check` — read-only doctor (checks Node, required CLIs + optional `claude`, rules blocks, skill hardlinks, `deepseek-acp` version, T3 settings, and search MCP reachability).
      - `-SkipInstall` — refresh rules, hardlinks, and the managed hook without installing CLIs.
      - `-LinkAntigravityMcp` — share the global Antigravity MCP config with isolated instances. Existing independent configs are backed up beside the original as `mcp_config.json.bak.*`. Keep these backups private.
@@ -72,6 +84,7 @@ Prerequisite: Node.js `>= 24.22.3` LTS (or `>= 26.13.1`) recommended (`@deepseek
      bash "$HOME/.agents/t3-team/install.sh" --configure-t3
      ```
      - `--configure-t3` — configure T3 Code and Pi Kimi as on Windows.
+     - `--no-pi` — skip Pi installation, configuration, rules and checks.
      - `--check` — read-only doctor.
      - `--skip-install` — refresh rules, hardlinks, and the managed hook without installing CLIs.
 3. Configure providers in **T3 Code**:
@@ -80,7 +93,7 @@ Prerequisite: Node.js `>= 24.22.3` LTS (or `>= 26.13.1`) recommended (`@deepseek
      - Run `deepseek-acp --setup` in terminal and paste your DeepSeek API key (writes `DEEPSEEK_API_KEY` to `~/.dsh/.credentials.yaml`; note DSH 0.2+ gives `.credentials.yaml` priority over `DEEPSEEK_API_KEY` env var), **or** set `DEEPSEEK_API_KEY` in T3 Code -> DeepSeek Harness -> Environment.
      - If using a custom endpoint/relay, configure a custom provider in `~/.dsh/deepseek-acp/settings.yaml` (see `SETUP_WITH_AI.md` §2.2) or set `DEEPSEEK_BASE_URL` in T3 Code -> DeepSeek Harness -> Environment.
      - Optional env vars: `DSH_HOME`, `DSH_AGENTS_HOME`, `DEEPSEEK_ACP_BIN`, `DEEPSEEK_DISABLE_MCP`, `DEEPSEEK_ACP_PROMPT_SUGGESTIONS=false` (auto-set by `-ConfigureT3` / `--configure-t3`).
-   - Enable **Pi**, **Codex**, **Antigravity** and **DeepSeek Harness**, sign in where needed, then restart T3 Code.
+   - Enable **Codex**, **Antigravity**, **DeepSeek Harness** and, if selected, **Pi**. Sign in where needed, then restart T3 Code.
    - If you didn't pass `-ConfigureT3` / `--configure-t3`, set T3 Code's **DeepSeek Harness** `commandPath` / `commandArgs` to the values printed by the installer.
 4. *(Optional)* Per-machine search MCP overrides: create git-ignored `~/.agents/t3-team/deepseek-mcp-servers.local.json` to add private/API-key MCPs or disable a base entry (`[{ "name": "exa", "disabled": true }]`). You can also set `DEEPSEEK_DISABLE_MCP=exa,deepwiki`.
 5. *(Optional)* Configure any local project MCPs (e.g. project tooling, database, editor bridges) per provider:

@@ -16,9 +16,9 @@ const rpc = {
   jsonrpc: '2.0', id: 1,
   result: { protocolVersion: '2025-03-26', capabilities: {}, serverInfo: { name: 'fixture', version: '1' } },
 }
-function put(file, value) {
+function put(file, value, mode) {
   mkdirSync(dirname(file), { recursive: true })
-  writeFileSync(file, typeof value === 'string' ? value : JSON.stringify(value))
+  writeFileSync(file, typeof value === 'string' ? value : JSON.stringify(value), { mode })
 }
 
 function fixture(t) {
@@ -28,25 +28,28 @@ function fixture(t) {
   const servers = join(home, 'servers.json')
   const local = join(home, 'local.json')
   const piModels = join(home, '.pi', 'agent', 'models.json')
+  const piBinary = join(home, 'test bin', process.platform === 'win32' ? 'pi.cmd' : 'pi')
   put(local, [])
+  put(piBinary, 'Installer should locate this file without running it.', 0o755)
   const env = {
     HOME: home, USERPROFILE: home, SystemRoot: process.env.SystemRoot,
+    PATH: dirname(piBinary),
     DSH_HOME: join(home, 'shell'), DEEPSEEK_MCP_SERVERS_FILE: servers,
     DEEPSEEK_MCP_SERVERS_LOCAL_FILE: local,
   }
-  async function run(arg, status = 0) {
+  async function run(arg, status = 0, ...extraArgs) {
     // Check the subprocess home before any setup code can access files.
     const check = 'import {homedir} from "node:os"; if(homedir()!==process.env.HOME)process.exit(99)'
     const result = await promisify(execFile)(process.execPath, [
       '--import', 'data:text/javascript,' + encodeURIComponent(check),
-      helper, arg,
+      helper, arg, ...extraArgs,
     ], { env, cwd: home, timeout: 6000 }).catch(error => error)
     const output = result.stdout + result.stderr
     assert.ok(!output.includes(secret), 'diagnostics exposed the private fixture')
     assert.equal(result.code ?? (result.killed ? -1 : 0), status, output)
     return output
   }
-  return { home, settings, servers, local, piModels, env, run }
+  return { home, settings, servers, local, piModels, piBinary, env, run }
 }
 
 test('version check requires a real ACP bin and package metadata', async t => {
@@ -197,6 +200,105 @@ test('configure creates Kimi from explicit input, preserves launch arguments and
   assert.match(await run('--check-t3', 2), /must support thinking: low/)
   assert.match(await run('--configure-t3'), /must support thinking: low/)
   assert.equal(readFileSync(piModels, 'utf8'), unsupported)
+})
+
+test('Pi loads the installed search plugins from its agent directory and removes stale entries', async t => {
+  const { home, env, settings, piModels, run } = fixture(t)
+  const agent = join(home, "active Pi's profile")
+  const ignored = join(home, 'other pi')
+  const entry = (dir, path) => join(dir, 'npm', 'node_modules', path)
+  const web = entry(agent, 'pi-web-access/dist/index.js')
+  const context = entry(agent, '@dreki-gg/pi-context7/extensions/context7/index.ts')
+  const fff = entry(agent, '@ff-labs/pi-fff/src/index.ts')
+  const quote = path => '"' + (process.platform === 'win32' ? path.replace(/\\/g, '/') : path) + '"'
+  put(web, 'throw Error("search fixture must not run")')
+  put(context, '')
+  put(fff, '')
+  put(entry(agent, 'unrelated/index.js'), '')
+  env.PI_CODING_AGENT_DIR = ignored
+  env.KIMI_BASE_URL = 'https://kimi.invalid/v1'
+  env.KIMI_API_KEY = env.DEEPSEEK_API_KEY = secret
+
+  const userArgs = '--api-key "--no-extensions" --name "search profile" --extension "./custom ext.ts"'
+  const suffix = '-- "--no-mcp --fff-mode override"'
+  put(settings, { providerInstances: { pi: {
+    environment: [{ name: 'PI_CODING_AGENT_DIR', value: agent }],
+    config: { binaryPath: 'pi', launchArgs: userArgs + ' --no-mcp ' + suffix },
+  } } })
+  const readArgs = () => JSON.parse(readFileSync(settings, 'utf8')).providerInstances.pi.config.launchArgs
+  await run('--configure-t3')
+  const base = userArgs + ' --no-extensions'
+  assert.equal(readArgs(), base + ' -e ' + [web, context, fff].map(quote).join(' -e ') +
+    ' --fff-mode tools-only ' + suffix)
+  assert.equal(existsSync(piModels), false)
+  assert.equal(existsSync(ignored), false)
+  assert.equal(existsSync(join(agent, 'models.json')), true)
+  assert.match(await run('--check-t3'), /OK +T3 Code Pi launchArgs/)
+  assert.doesNotMatch(await run('--configure-t3'), /BACKUP|UPDATED/)
+
+  rmSync(fff)
+  rmSync(web)
+  const stale = readArgs()
+  assert.match(await run('--check-t3', 2), /Check the Pi launch args/)
+  assert.equal(readArgs(), stale)
+  await run('--configure-t3')
+  assert.equal(readArgs(), base + ' -e ' + quote(context) + ' ' + suffix)
+  await run('--check-t3')
+
+  const moved = join(home, 'new Pi profile')
+  const movedWeb = entry(moved, 'pi-web-access/dist/index.js')
+  put(movedWeb, '')
+  const data = JSON.parse(readFileSync(settings, 'utf8'))
+  data.providerInstances.pi.config.launchArgs = '--agent-dir ' + quote(moved) + ' ' + readArgs()
+  put(settings, data)
+  await run('--configure-t3')
+  assert.equal(readArgs(), '--agent-dir ' + quote(moved) + ' ' + base + ' -e ' + quote(movedWeb) + ' ' + suffix)
+  assert.equal(existsSync(join(moved, 'models.json')), true)
+  await run('--check-t3')
+})
+
+test('Pi keeps explicit search extensions and custom FFF mode with a configured binary', async t => {
+  const { env, settings, piBinary, piModels, run } = fixture(t)
+  env.PATH = join(dirname(piBinary), 'missing')
+  env.KIMI_BASE_URL = 'https://kimi.invalid/v1'
+  env.KIMI_API_KEY = env.DEEPSEEK_API_KEY = secret
+  const nodeModules = join(dirname(piModels), 'npm', 'node_modules')
+  const web = join(nodeModules, 'pi-web-access', 'dist', 'index.js')
+  put(web, '')
+  put(join(nodeModules, '@ff-labs', 'pi-fff', 'src', 'index.ts'), '')
+  const launchArgs = "--extension='npm:pi-web-access' -e npm:@ff-labs/pi-fff --fff-mode=override --no-extensions"
+  const managedWeb = '-e "' + (process.platform === 'win32' ? web.replace(/\\/g, '/') : web) + '" '
+  put(settings, { providerInstances: { pi: { config: { binaryPath: piBinary, launchArgs: managedWeb + launchArgs } } } })
+  assert.match(await run('--configure-t3'), /OK +T3 Code Pi launchArgs/)
+  const configured = readFileSync(settings, 'utf8')
+  assert.equal(JSON.parse(configured).providerInstances.pi.config.launchArgs, launchArgs)
+  assert.match(await run('--check-t3'), /OK +Pi Kimi model/)
+  assert.doesNotMatch(await run('--configure-t3'), /BACKUP|UPDATED/)
+  assert.equal(readFileSync(settings, 'utf8'), configured)
+})
+
+test('DSH configuration and doctor succeed when Pi is missing, disabled, or skipped', async t => {
+  for (const scenario of ['absent', 'missing executable', 'disabled', '--no-pi']) {
+    await t.test(scenario, async t => {
+      const { home, env, settings, piModels, run } = fixture(t)
+      env.KIMI_BASE_URL = 'https://kimi.invalid/v1'
+      env.KIMI_API_KEY = env.DEEPSEEK_API_KEY = secret
+      if (scenario === 'absent' || scenario === 'missing executable') env.PATH = join(home, 'missing bin')
+      const pi = scenario === 'absent' ? undefined : {
+        enabled: scenario !== 'disabled',
+        config: { launchArgs: '--no-mcp', binaryPath: 'pi' },
+      }
+      if (pi) put(settings, { providerInstances: { pi } })
+      const extra = scenario === '--no-pi' ? ['--no-pi'] : []
+      const configured = await run('--configure-t3', 0, ...extra)
+      const checked = await run('--check-t3', 0, ...extra)
+      assert.match(configured, /Pi setup and checks skipped/)
+      assert.match(checked, /OK +T3 Code settings points DeepSeek Harness to proxy/)
+      assert.doesNotMatch(configured + checked, /WARN|Pi Kimi|Pi launchArgs/)
+      assert.deepEqual(JSON.parse(readFileSync(settings, 'utf8')).providerInstances.pi, pi)
+      assert.equal(existsSync(dirname(piModels)), false)
+    })
+  }
 })
 
 test('configure merges Kimi without changing existing models or malformed files', async t => {

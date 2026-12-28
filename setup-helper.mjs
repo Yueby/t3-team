@@ -3,14 +3,14 @@
 //   --check-mcp     handshake the search MCPs from deepseek-mcp-servers.json
 //   --check-t3      read-only check of the DeepSeek Harness proxy, Pi launch args, and Kimi model
 //   --configure-t3  update T3 Code settings and add the missing Kimi model to Pi's models.json
-import { spawnSync } from 'node:child_process'
+//   --no-pi         skip Pi when checking or configuring T3 Code
 import { randomUUID } from 'node:crypto'
 import {
   accessSync, constants, existsSync, linkSync, mkdirSync, readFileSync, realpathSync,
   renameSync, rmSync, statSync, writeFileSync,
 } from 'node:fs'
 import { homedir } from 'node:os'
-import { basename, dirname, isAbsolute, join } from 'node:path'
+import { basename, delimiter, dirname, extname, isAbsolute, join, normalize } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { loadExtraMcpServers, resolveDeepseekAcpBin } from './deepseek-acp-mcp-proxy.mjs'
 
@@ -179,6 +179,20 @@ function getT3SettingsPath() {
 
 const PI_REQUIRED_FLAG = '--no-extensions'
 const PI_OBSOLETE_FLAGS = ['--no-mcp', '--no-skills', '--no-context-files']
+const PI_EXTENSION_FLAGS = ['-e', '--extension']
+const PI_FFF_MODE = '--fff-mode'
+const PI_FFF_PACKAGE = '@ff-labs/pi-fff'
+const PI_VALUE_FLAGS = new Set([
+  ...PI_EXTENSION_FLAGS, PI_FFF_MODE, '--agent-dir', '--api-key', '--append-system-prompt',
+  '--exclude-tools', '-xt', '--model', '--models', '--name', '-n', '--prompt-template', '--provider',
+  '--session-dir', '--skill', '--system-prompt', '--theme', '--thinking', '--tools', '-t', '--tui-mode',
+  '--use-theme', '--export', '--fork', '--mode', '--session', '--session-id',
+])
+const PI_SEARCH_EXTENSIONS = [
+  ['pi-web-access', 'dist/index.js'],
+  ['@dreki-gg/pi-context7', 'extensions/context7/index.ts'],
+  [PI_FFF_PACKAGE, 'src/index.ts'],
+]
 const KIMI_PROVIDER = 'kimi-api'
 const KIMI_MODEL_ID = 'kimi-k3.2-flash'
 const KIMI_MODEL = {
@@ -193,27 +207,136 @@ const KIMI_MODEL = {
   thinkingLevelMap: { off: null, minimal: null, low: 'low', medium: null, high: 'high', xhigh: null, max: 'max' },
 }
 
-function piLaunchArgs(value = '') {
+function piLaunchOptions(value = '') {
   if (typeof value !== 'string') return null
   // Keep quoted/escaped values intact and treat everything after -- as positional.
-  const parts = value.match(/(?:[^\s"'\\]|"(?:[^"\\]|\\.)*"|'[^']*'|\\.)+|\s+/g) ?? []
+  const parts = value.match(/(?:[^\s"'\\]|"(?:[^"\\]|\\[\s\S])*"|'[^']*'|\\[\s'"]|\\)+|\s+/g) ?? []
   if (parts.join('') !== value) return null
   const tokens = parts.filter(part => part.trim())
-  const delimiter = tokens.indexOf('--')
-  const options = delimiter < 0 ? tokens : tokens.slice(0, delimiter)
-  const flag = token => token.replace(/^(["'])(--[\w-]+)\1$/, '$2')
-  const missing = !options.some(token => flag(token) === PI_REQUIRED_FLAG)
-  const obsolete = options.filter(token => PI_OBSOLETE_FLAGS.includes(flag(token)))
-  if (!missing && obsolete.length === 0) return { value, changed: false }
-  const updated = options.filter(token => !PI_OBSOLETE_FLAGS.includes(flag(token)))
-  if (missing) updated.push(PI_REQUIRED_FLAG)
-  if (delimiter >= 0) updated.push(...tokens.slice(delimiter))
-  return { value: updated.join(' '), changed: true }
+  const decoded = tokens.map(token => token.replace(/"((?:[^"\\]|\\[\s\S])*)"|'([^']*)'|\\([\s'"])/g,
+    (_, double, single, escaped) => double?.replace(/\\(["\\$\x60])/g, '$1') ?? single ?? escaped))
+  const options = []
+  let index = 0
+  while (index < tokens.length && decoded[index] !== '--') {
+    const equal = decoded[index].indexOf('=')
+    const flag = equal < 0 ? decoded[index] : decoded[index].slice(0, equal)
+    const raw = [tokens[index]]
+    let argument
+    if (PI_VALUE_FLAGS.has(flag)) {
+      if (equal >= 0) {
+        argument = decoded[index].slice(equal + 1)
+      } else if (decoded[index + 1] !== undefined && decoded[index + 1] !== '--') {
+        argument = decoded[index + 1]
+        raw.push(tokens[++index])
+      } else {
+        return null
+      }
+    }
+    options.push({ flag, argument, raw })
+    index++
+  }
+  return { value, options, suffix: tokens.slice(index) }
 }
 
-function hasPiBinary() {
-  const probe = process.platform === 'win32' ? 'where' : 'which'
-  return spawnSync(probe, ['pi'], { stdio: 'ignore' }).status === 0
+const windows = process.platform === 'win32'
+const piPath = path => windows ? path.replace(/\\/g, '/') : path
+const piPathKey = path => windows ? piPath(normalize(path)).toLowerCase() : normalize(path)
+const quotePiPath = path => /[\s"'\\]/.test(path) ? '"' + path.replace(/["\\]/g, '\\$&') + '"' : path
+
+function accessibleFile(path, access) {
+  try {
+    accessSync(path, access)
+    return statSync(path).isFile()
+  } catch {
+    return false
+  }
+}
+
+function hasPiBinary(binaryPath, piEnv) {
+  const binary = nonempty(binaryPath) ? binaryPath.trim() : 'pi'
+  const extensions = windows && !extname(binary)
+    ? (piEnv('PATHEXT') || '.COM;.EXE;.BAT;.CMD').split(';')
+    : ['']
+  if (isAbsolute(binary)) return extensions.some(extension => accessibleFile(binary + extension, constants.X_OK))
+  if (basename(binary) !== binary) return false
+  const directories = (piEnv('PATH') || '').split(delimiter)
+  return directories.some(dir => isAbsolute(dir) &&
+    extensions.some(extension => accessibleFile(join(dir, binary + extension), constants.X_OK)))
+}
+
+function piLaunchArgs(launch, agentDir) {
+  if (!launch) return null
+  const { options, suffix, value } = launch
+  const packages = PI_SEARCH_EXTENSIONS.map(([name, entry]) => {
+    const installedSuffix = '/npm/node_modules/' + name + '/' + entry
+    const path = agentDir && join(agentDir, installedSuffix.slice(1))
+    return { name, installedSuffix, path, installed: path && accessibleFile(path, constants.R_OK) }
+  })
+  const matched = options.map(option => {
+    const target = PI_EXTENSION_FLAGS.includes(option.flag) && option.argument
+    const path = target && isAbsolute(target) ? piPathKey(target) : ''
+    const pkg = target && packages.find(({ name, installedSuffix }) =>
+      path.endsWith(installedSuffix) || target === 'npm:' + name || target.startsWith('npm:' + name + '@'))
+    // Setup writes two-token -e entries using the Pi npm layout. Keep explicit --extension and npm: choices.
+    const managed = pkg && path && option.flag === '-e' && option.raw.length === 2
+    return { option, pkg, path, managed }
+  })
+  const selected = new Set(matched.filter(({ pkg, managed }) => pkg && !managed).map(({ pkg }) => pkg.name))
+  const kept = []
+  let removedFff = false
+  for (const { option, pkg, path, managed } of matched) {
+    if (PI_OBSOLETE_FLAGS.includes(option.flag) && !option.raw[0].includes('=')) continue
+    if (pkg) {
+      if (managed && agentDir && (!pkg.installed || path !== piPathKey(pkg.path) || selected.has(pkg.name))) {
+        removedFff ||= pkg.name === PI_FFF_PACKAGE
+        continue
+      }
+      selected.add(pkg.name)
+    }
+    kept.push(option)
+  }
+  const pending = packages.filter(pkg => pkg.installed && !selected.has(pkg.name))
+  const fff = selected.has(PI_FFF_PACKAGE) || pending.some(pkg => pkg.name === PI_FFF_PACKAGE)
+  const updated = kept.filter(({ flag, raw }) => fff || !removedFff || flag !== PI_FFF_MODE ||
+    raw[0] !== PI_FFF_MODE || raw[1] !== 'tools-only')
+  const added = []
+  if (!updated.some(({ flag, raw }) => [PI_REQUIRED_FLAG, '-ne'].includes(flag) && !raw[0].includes('='))) {
+    added.push(PI_REQUIRED_FLAG)
+  }
+  for (const pkg of pending) added.push('-e', quotePiPath(piPath(pkg.path)))
+  if (fff && !updated.some(({ flag }) => flag === PI_FFF_MODE)) added.push(PI_FFF_MODE, 'tools-only')
+  const changed = added.length > 0 || updated.length !== options.length
+  return { value: changed ? [...updated.flatMap(({ raw }) => raw), ...added, ...suffix].join(' ') : value, changed }
+}
+
+function getPiSetup(piInst) {
+  if (args.has('--no-pi')) {
+    console.log('NOTE    Pi setup and checks skipped (--no-pi)')
+    return null
+  }
+  if (piInst?.enabled === false) {
+    console.log('NOTE    Pi setup and checks skipped (disabled in T3 Code)')
+    return null
+  }
+  const env = Array.isArray(piInst?.environment) ? piInst.environment : []
+  const piEnv = name => {
+    const entry = env.findLast(entry => typeof entry?.name === 'string' &&
+      (windows ? entry.name.toUpperCase() : entry.name) === name)
+    return typeof entry?.value === 'string' ? entry.value : process.env[name]
+  }
+  if (!hasPiBinary(piInst?.config?.binaryPath, piEnv)) {
+    console.log('NOTE    Pi setup and checks skipped (Pi CLI not found)')
+    return null
+  }
+  const config = piInst?.config
+  const valid = (piInst === undefined || isObject(piInst)) && (config === undefined || isObject(config))
+  const options = valid ? piLaunchOptions(config?.launchArgs) : null
+  const home = piEnv(windows ? 'USERPROFILE' : 'HOME') || homedir()
+  const dir = options?.options.findLast(({ flag }) => flag === '--agent-dir')?.argument ||
+    piEnv('PI_CODING_AGENT_DIR') || join(home, '.pi', 'agent')
+  const expanded = typeof dir === 'string' && /^~(?:[\\/]|$)/.test(dir) ? join(home, dir.slice(2)) : dir
+  const agentDir = typeof expanded === 'string' && isAbsolute(expanded) ? expanded : null
+  return { agentDir, piEnv, launch: piLaunchArgs(options, agentDir) }
 }
 
 function readConfig(path) {
@@ -264,16 +387,13 @@ function explicitKimiBaseUrl(value) {
   return null
 }
 
-function handlePiKimi(piInst, checkOnly) {
-  const env = Array.isArray(piInst?.environment) ? piInst.environment : []
-  const piEnv = name => env.find(entry => entry?.name === name)?.value ?? process.env[name]
-  const agentDir = piEnv('PI_CODING_AGENT_DIR') || join(homedir(), '.pi', 'agent')
+function handlePiKimi({ agentDir, piEnv }, checkOnly) {
   const warn = message => {
     console.error('WARN    Pi Kimi ' + message)
     return 2
   }
-  if (typeof agentDir !== 'string' || !isAbsolute(agentDir)) {
-    return warn('requires an absolute PI_CODING_AGENT_DIR for installer setup.')
+  if (!agentDir) {
+    return warn('requires an absolute Pi agent directory for installer setup. Check PI_CODING_AGENT_DIR and --agent-dir.')
   }
   const path = join(agentDir, 'models.json')
 
@@ -442,11 +562,11 @@ function handleConfigureT3({ checkOnly }) {
   const { original, data } = settings
   if (checkOnly && original === null) {
     console.error(`WARN    T3 Code settings not found (${settingsPath})`)
-    handlePiKimi(undefined, true)
     return 2
   }
 
   const piInst = data.providerInstances?.pi
+  const piSetup = getPiSetup(piInst)
   const inst = data?.providerInstances?.acpRegistry_deepseek_harness
   const envEntries = Array.isArray(inst?.environment) ? inst.environment : []
   const instanceEnv = name => envEntries.find(e => e?.name === name)?.value
@@ -489,22 +609,20 @@ function handleConfigureT3({ checkOnly }) {
       status = status || 2
     }
 
-    if (!isObject(piInst) || piInst.enabled === false) {
-      console.error('WARN    Enable Pi in T3 Code and rerun with -ConfigureT3 / --configure-t3 for the Kimi Explorer.')
-      status = 2
-    } else {
-      const launch = piLaunchArgs(piInst.config?.launchArgs)
+    if (piSetup) {
+      const { launch } = piSetup
       if (launch && !launch.changed) {
-        console.log('OK      T3 Code Pi launchArgs (--no-extensions)')
+        console.log('OK      T3 Code Pi launchArgs (--no-extensions and installed search plugins)')
       } else {
         console.error(
-          'WARN    Check the Pi launch args in T3 Code. Use --no-extensions and rerun with -ConfigureT3 / --configure-t3.',
+          'WARN    Check the Pi launch args in T3 Code. Rerun with -ConfigureT3 / --configure-t3 to configure --no-extensions and installed search plugins.',
         )
         status = 2
       }
+      const kimiStatus = handlePiKimi(piSetup, true)
+      return status || kimiStatus
     }
-    const kimiStatus = handlePiKimi(piInst, true)
-    return status || kimiStatus
+    return status
   }
 
   data.providerInstances ??= {}
@@ -546,28 +664,25 @@ function handleConfigureT3({ checkOnly }) {
     },
   }
 
-  if (piInst !== undefined || hasPiBinary()) {
-    const prevPi = piInst === undefined ? {} : piInst
-    const prevConfig = prevPi?.config === undefined ? {} : prevPi.config
-    const launch = isObject(prevPi) && isObject(prevConfig) && piLaunchArgs(prevConfig.launchArgs)
+  if (piSetup) {
+    const prevPi = piInst ?? {}
+    const { launch } = piSetup
     if (launch) {
       data.providerInstances.pi = {
         ...prevPi,
         driver: prevPi.driver || 'pi',
         displayName: prevPi.displayName || 'Pi',
         enabled: prevPi.enabled ?? true,
-        config: { ...prevConfig, launchArgs: launch.value },
+        config: { ...prevPi.config, launchArgs: launch.value },
       }
-      console.log('OK      T3 Code Pi launchArgs (--no-extensions)')
+      console.log('OK      T3 Code Pi launchArgs (--no-extensions and installed search plugins)')
     } else {
       console.error('WARN    Could not update Pi launch args. Check Pi settings in T3 Code and rerun setup.')
     }
-  } else {
-    console.log('NOTE    pi CLI not found; skipped Pi launchArgs (install Pi, then re-run --configure-t3)')
   }
 
   writeConfig(settingsPath, original, data, `T3 Code provider settings (${settingsPath})`)
-  handlePiKimi(piInst, false)
+  if (piSetup) handlePiKimi(piSetup, false)
   return 0
 }
 
