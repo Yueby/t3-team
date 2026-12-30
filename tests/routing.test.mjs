@@ -46,6 +46,12 @@ test('Standard targets match the matrix and Fixer escalates on the same driver',
       assert.equal(provider, 'codex')
       assert.equal(exceptional, 'gpt-6.3-astra / high')
     }
+    if (role === '@designer') {
+      assert.equal(provider, 'antigravity')
+      assert.equal(model, 'gemini-4-neon')
+      assert.equal(key, 'thought_level')
+      assert.deepEqual([simple, standard, complex, exceptional], ['gemini-helium / low', 'high', 'xhigh', 'xhigh'])
+    }
     const rank = [simple, standard, complex, exceptional].map(s =>
       ['low', 'medium', 'high', 'xhigh', 'max'].indexOf(s.split(' / ').at(-1)))
     assert.ok(rank.every((level, i) => level >= 0 && (!i || level >= rank[i - 1])), role)

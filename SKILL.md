@@ -41,9 +41,10 @@ After choosing the role and scope, assess each subtask before dispatch. Consider
 |---|---|---|---|---|
 | `@explorer` (`<provider>::kimi-k3.2-flash`, `reasoning`) | `low` | `low` | `high` | `max` |
 | `@fixer` (`gpt-6.2-sol`, `reasoningEffort`) | `low` | `medium` | `high` | `gpt-6.3-astra` / `high` |
-| `@designer` (`gemini-4-neon`, `thought_level`) | `medium` | `high` | `xhigh` | `xhigh` |
+| `@designer` (`gemini-4-neon`, `thought_level`) | `gemini-helium` / `low` | `high` | `xhigh` | `xhigh` |
 | `@oracle` (`gpt-6.3-astra`, `reasoningEffort`) | `medium` | `high` | `xhigh` | `max` |
 
+- Use Simple Designer only for scoped changes with a clear visual target, such as spacing, token changes or implementing a specified breakpoint. Start at Standard or higher for original design or visual judgment. After a Simple fix fails validation, the next tier is `gemini-4-neon` / `high` under the retry rules below.
 - Apply the tier only to the indicated model and effort option. Preserve the role, prompt, isolation, read-only constraints, service-tier rules, and provider routing, including native versus `delegate_task`. Never select `ultra` or `persistent` automatically.
 - Verify the target against the thread's capabilities before dispatch, including retries. If automatic effort is unsupported, use the nearest supported lower effort on the same model (`low < medium < high < xhigh < max`) and disclose it. Stop and report an unavailable target or effort unless a documented failover or the custom DSH effort exception applies.
 
