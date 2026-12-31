@@ -20,12 +20,11 @@ Follow T3 Code's tool-selection rules. Use native delegation when required and s
 | Role | `delegate_task.role` | `providerInstanceId` | Standard `model` | Standard `target.options` | `isolation` | Role prompt file |
 |---|---|---|---|---|---|---|
 | `@explorer` | `research` | `acpRegistry_deepseek_harness` | `<provider>::kimi-k3.2-flash` | `{"reasoning":"low","sandbox":"read-only"}` | `shared` | `~/.agents/t3-team/roles/explorer.md` |
-| `@fixer` | `implementation` | `codex` | `gpt-6.2-sol` | `{"reasoningEffort":"medium","serviceTier":"priority"}` | `shared` (parallel writers: `worktree`) | `~/.agents/t3-team/roles/fixer.md` |
+| `@fixer` | `implementation` | `codex` | `gpt-6.2-sol` | `{"reasoningEffort":"medium"}` | `shared` (parallel writers: `worktree`) | `~/.agents/t3-team/roles/fixer.md` |
 | `@designer` | `design` | `antigravity` | `gemini-4-neon` | `{"thought_level":"high"}` | `shared` (parallel writers: `worktree`) | `~/.agents/t3-team/roles/designer.md` |
-| `@oracle` | `review` | `codex` | `gpt-6.3-astra` | `{"reasoningEffort":"high","serviceTier":"priority"}` | `shared` (read-only) | `~/.agents/t3-team/roles/oracle.md` |
+| `@oracle` | `review` | `codex` | `gpt-6.3-astra` | `{"reasoningEffort":"high"}` | `shared` (read-only) | `~/.agents/t3-team/roles/oracle.md` |
 
 - **Explorer on DeepSeek Harness (DSH)** requires an enabled `acpRegistry_deepseek_harness` with `canRunChildTask: true`, empty constraints, and support for `sandbox: "read-only"`. Resolve `<provider>` from the live DSH catalog by matching the model part after `::` exactly to `kimi-k3.2-flash`. Honor explicit full IDs first, otherwise prefer `kimi-api::kimi-k3.2-flash`, then a sole exact match. Ask on ties and reuse the choice in the thread. A truncated catalog cannot establish uniqueness or absence. Pass the full ID verbatim as `target.model` and the DSH instance as `providerInstanceId`.
-- Codex roles use `serviceTier: priority` until 2027-01-01. On or after that date use `serviceTier: default` unless the user says otherwise.
 - Honor user-pinned models, effort, and accounts on every dispatch, including retries and failover. If a pinned target or option cannot be verified or used, stop and report it.
 
 ### Difficulty per subtask
@@ -45,7 +44,7 @@ After choosing the role and scope, assess each subtask before dispatch. Consider
 | `@oracle` (`gpt-6.3-astra`, `reasoningEffort`) | `medium` | `high` | `xhigh` | `max` |
 
 - Use Simple Designer only for scoped changes with a clear visual target, such as spacing, token changes or implementing a specified breakpoint. Start at Standard or higher for original design or visual judgment. After a Simple fix fails validation, the next tier is `gemini-4-neon` / `high` under the retry rules below.
-- Apply the tier only to the indicated model and effort option. Preserve the role, prompt, isolation, read-only constraints, service-tier rules, and provider routing, including native versus `delegate_task`. Never select `ultra` or `persistent` automatically.
+- Apply the tier only to the indicated model and effort option. Preserve the role, prompt, isolation, read-only constraints, and provider routing, including native versus `delegate_task`. Never select `ultra` or `persistent` automatically.
 - Verify the target against the thread's capabilities before dispatch, including retries. If automatic effort is unsupported, use the nearest supported lower effort on the same model (`low < medium < high < xhigh < max`) and disclose it. Stop and report an unavailable target or effort unless a documented failover or the custom DSH effort exception applies.
 
 ## Same-Driver Failover (multi-account rotation)
